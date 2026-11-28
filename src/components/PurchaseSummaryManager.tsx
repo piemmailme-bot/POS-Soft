@@ -89,9 +89,9 @@ export const PurchaseSummaryManager: React.FC<PurchaseSummaryManagerProps> = ({
   const r2 = (n: number) => Math.round((n + Number.EPSILON) * 100) / 100;
 
   const resolvePaymentStatus = (
-    status?: 'CREDIT' | 'CASH' | 'BANK_UPI'
-  ): 'CREDIT' | 'CASH' | 'BANK_UPI' =>
-    status === 'CASH' || status === 'BANK_UPI' ? status : 'CREDIT';
+    status?: PurchaseTransaction['paymentStatus']
+  ): 'CREDIT' | 'CASH' | 'BANK_UPI' | 'ADVANCE' =>
+    status === 'CASH' || status === 'BANK_UPI' || status === 'ADVANCE' ? status : 'CREDIT';
 
   const extractDatePart = (raw?: string): string => {
     if (!raw) return '';
@@ -1195,6 +1195,13 @@ export const PurchaseSummaryManager: React.FC<PurchaseSummaryManagerProps> = ({
                                 </span>
                               );
                             }
+                            if (payMode === 'ADVANCE') {
+                              return (
+                                <span className="inline-flex items-center px-2.5 py-1 rounded-md bg-teal-100 text-teal-900 border border-teal-300 text-[10px] font-black uppercase tracking-wide">
+                                  Paid from Advance
+                                </span>
+                              );
+                            }
                             if (payMode === 'CASH') {
                               return (
                                 <span className="inline-flex items-center px-2.5 py-1 rounded-md bg-emerald-100 text-emerald-800 border border-emerald-200 text-[10px] font-black uppercase tracking-wide">
@@ -1604,6 +1611,8 @@ export const PurchaseSummaryManager: React.FC<PurchaseSummaryManagerProps> = ({
                                         className={`inline-block px-1.5 py-0.5 rounded text-[9px] font-black uppercase border ${
                                           payMode === 'CREDIT'
                                             ? 'bg-amber-100 text-amber-900 border-amber-300'
+                                            : payMode === 'ADVANCE'
+                                            ? 'bg-teal-100 text-teal-900 border-teal-300'
                                             : payMode === 'CASH'
                                             ? 'bg-emerald-100 text-emerald-800 border-emerald-200'
                                             : 'bg-sky-100 text-sky-800 border-sky-200'
@@ -1611,6 +1620,8 @@ export const PurchaseSummaryManager: React.FC<PurchaseSummaryManagerProps> = ({
                                       >
                                         {payMode === 'CREDIT'
                                           ? 'Sundry Creditor (Credit)'
+                                          : payMode === 'ADVANCE'
+                                          ? 'Paid from Advance'
                                           : payMode === 'CASH'
                                           ? 'Cash'
                                           : 'Bank / NEFT / UPI'}

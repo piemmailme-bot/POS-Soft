@@ -2562,7 +2562,11 @@ function normalizePurchaseTransaction(raw: Partial<PurchaseTransaction>): Purcha
     supplierName: raw.supplierName ? String(raw.supplierName) : '',
     supplierInvoiceNo: raw.supplierInvoiceNo ? String(raw.supplierInvoiceNo) : '',
     paymentStatus:
-      raw.paymentStatus === 'CASH' || raw.paymentStatus === 'BANK_UPI' ? raw.paymentStatus : 'CREDIT',
+      raw.paymentStatus === 'CASH' ||
+      raw.paymentStatus === 'BANK_UPI' ||
+      raw.paymentStatus === 'ADVANCE'
+        ? raw.paymentStatus
+        : 'CREDIT',
     supplierNote: raw.supplierNote ? String(raw.supplierNote) : '',
     batchNo: raw.batchNo ? String(raw.batchNo) : '',
     expiryDate: raw.expiryDate ? String(raw.expiryDate) : '',

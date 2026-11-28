@@ -1,4 +1,4 @@
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, useEffect } from 'react';
 import {
   Banknote,
   QrCode,
@@ -46,6 +46,18 @@ interface CashDrawerSummaryProps {
 
 const DENOMINATIONS = [500, 200, 100, 50, 20, 10, 5, 2, 1];
 
+const ZERO_COUNTS: { [denom: number]: number } = {
+  500: 0,
+  200: 0,
+  100: 0,
+  50: 0,
+  20: 0,
+  10: 0,
+  5: 0,
+  2: 0,
+  1: 0,
+};
+
 export const CashDrawerSummary: React.FC<CashDrawerSummaryProps> = ({
   ledger,
   society,
@@ -62,22 +74,18 @@ export const CashDrawerSummary: React.FC<CashDrawerSummaryProps> = ({
   const onAddDrawerClosing = propOnAddDrawerClosing || onSaveDrawerClosing;
   const todayIso = getIstDateStr();
   const [selectedDate, setSelectedDate] = useState<string>(todayIso);
-  const [openingFloat, setOpeningFloat] = useState(2500);
+  const [openingFloat, setOpeningFloat] = useState(0);
   const [remarks, setRemarks] = useState('');
   const [isPreviewOpen, setIsPreviewOpen] = useState(false);
   const [saveMessage, setSaveMessage] = useState<string | null>(null);
 
-  const [counts, setCounts] = useState<{ [denom: number]: number }>({
-    500: 4,
-    200: 5,
-    100: 10,
-    50: 8,
-    20: 10,
-    10: 20,
-    5: 0,
-    2: 0,
-    1: 0,
-  });
+  const [counts, setCounts] = useState<{ [denom: number]: number }>({ ...ZERO_COUNTS });
+
+  // Always start every date cleanly at 0 until the cashier enters their count & float
+  useEffect(() => {
+    setOpeningFloat(0);
+    setCounts({ ...ZERO_COUNTS });
+  }, [selectedDate]);
 
   // Group sales by invoiceNo for selectedDate so SPLIT & CREDIT cashPaid/upiPaid/creditDue are counted accurately per invoice
   const daySalesSummary = useMemo(() => {
@@ -198,6 +206,7 @@ export const CashDrawerSummary: React.FC<CashDrawerSummaryProps> = ({
   const cashInflowsTotal = dayCashFlows.inflows;
   const cashOutflowsTotal = dayCashFlows.outflows;
 
+  const totalCashTransaction = Number((cashSalesTotal + openingFloat).toFixed(2));
   const expectedCashInDrawer = Number(
     (openingFloat + cashSalesTotal + cashInflowsTotal - cashOutflowsTotal).toFixed(2)
   );
@@ -378,97 +387,125 @@ export const CashDrawerSummary: React.FC<CashDrawerSummaryProps> = ({
       )}
 
       {/* Overview Cards */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-        <div className="bg-white p-5 rounded-2xl border border-slate-200 shadow-sm">
-          <div className="flex items-center justify-between">
-            <span className="text-xs font-semibold text-slate-500 uppercase">
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3">
+        <div className="bg-white p-4 rounded-2xl border border-slate-200 shadow-sm">
+          <div className="flex items-center justify-between gap-1">
+            <span className="text-[11px] font-semibold text-slate-500 uppercase leading-tight">
               Expected vs Counted Cash ({selectedDate})
             </span>
-            <Banknote className="w-5 h-5 text-amber-600" />
-          </div>
-          <div className="text-2xl font-extrabold text-slate-900 mt-2 font-mono-code">
-            ₹{actualCountedCash.toFixed(2)}
-          </div>
-          <div className="text-[11px] text-slate-500 mt-1 font-mono-code">
-            Expected: <strong>₹{expectedCashInDrawer.toFixed(2)}</strong> (Float ₹{openingFloat} + Sales ₹{cashSalesTotal})
-          </div>
-        </div>
-
-        <div className="bg-white p-5 rounded-2xl border border-slate-200 shadow-sm">
-          <div className="flex items-center justify-between">
-            <span className="text-xs font-semibold text-slate-500 uppercase">
-              Cash Inflows &amp; Outflows
-            </span>
-            <div className="flex items-center gap-1">
-              <ArrowDownLeft className="w-4 h-4 text-emerald-600" />
-              <ArrowUpRight className="w-4 h-4 text-rose-600" />
-            </div>
-          </div>
-          <div className="flex items-baseline justify-between mt-2 font-mono-code">
-            <div>
-              <span className="text-[10px] text-slate-400 block">Inflows</span>
-              <span className="text-base font-extrabold text-emerald-700">+₹{cashInflowsTotal.toFixed(2)}</span>
-            </div>
-            <div className="text-right">
-              <span className="text-[10px] text-slate-400 block">Outflows</span>
-              <span className="text-base font-extrabold text-rose-600">-₹{cashOutflowsTotal.toFixed(2)}</span>
-            </div>
-          </div>
-          <div className="text-[11px] text-slate-500 mt-1">
-            Vouchers, Cash Purchases, Refunds &amp; Contra
-          </div>
-        </div>
-
-        <div className="bg-white p-5 rounded-2xl border border-slate-200 shadow-sm">
-          <div className="flex items-center justify-between">
-            <span className="text-xs font-semibold text-slate-500 uppercase">
-              UPI &amp; Member Credit ({daySalesSummary.invoiceCount} Bills)
-            </span>
-            <QrCode className="w-5 h-5 text-emerald-600" />
-          </div>
-          <div className="text-2xl font-extrabold text-emerald-700 mt-2 font-mono-code">
-            ₹{upiSalesTotal.toFixed(2)}
-          </div>
-          <div className="text-[11px] text-slate-500 mt-1 flex items-center justify-between font-mono-code">
-            <span>UPI Settled</span>
-            {creditSalesTotal > 0 && (
-              <span className="text-amber-700 font-bold flex items-center gap-1">
-                <CreditCard className="w-3 h-3" />
-                Credit: ₹{creditSalesTotal.toFixed(2)}
-              </span>
-            )}
-          </div>
-        </div>
-
-        <div className="bg-white p-5 rounded-2xl border border-slate-200 shadow-sm">
-          <div className="flex items-center justify-between">
-            <span className="text-xs font-semibold text-slate-500 uppercase">
-              Cash Drawer Variance
-            </span>
             {Math.abs(variance) < 1 ? (
-              <CheckCircle2 className="w-5 h-5 text-emerald-600" />
+              <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
             ) : (
-              <AlertCircle className="w-5 h-5 text-amber-500" />
+              <AlertCircle className="w-4 h-4 text-amber-500 shrink-0" />
             )}
           </div>
           <div
-            className={`text-2xl font-extrabold mt-2 font-mono-code ${
-              variance === 0
+            className={`text-xl font-extrabold mt-2 font-mono-code ${
+              Math.abs(variance) < 1
                 ? 'text-emerald-700'
                 : variance > 0
                 ? 'text-blue-700'
                 : 'text-rose-600'
             }`}
           >
-            {variance >= 0 ? `+₹${variance.toFixed(2)}` : `-₹${Math.abs(variance).toFixed(2)}`}
+            {variance === 0
+              ? '₹0.00'
+              : variance > 0
+              ? `+₹${variance.toFixed(2)}`
+              : `-₹${Math.abs(variance).toFixed(2)}`}
           </div>
-          <div className="text-xs font-semibold mt-1">
+          <div className="text-[10.5px] text-slate-500 mt-1 font-mono-code">
+            Counted <strong>₹{actualCountedCash.toFixed(2)}</strong> − Drawer{' '}
+            <strong>₹{expectedCashInDrawer.toFixed(2)}</strong>
+          </div>
+          <div className="text-[10.5px] font-semibold mt-0.5">
             {Math.abs(variance) < 1 ? (
               <span className="text-emerald-700">Perfect Match (Balanced)</span>
             ) : variance > 0 ? (
               <span className="text-blue-700">Cash Excess</span>
             ) : (
               <span className="text-rose-600">Cash Shortage</span>
+            )}
+          </div>
+        </div>
+
+        <div className="bg-white p-4 rounded-2xl border border-slate-200 shadow-sm">
+          <div className="flex items-center justify-between gap-1">
+            <span className="text-[11px] font-semibold text-slate-500 uppercase leading-tight">
+              Total Cash Transaction
+            </span>
+            <Banknote className="w-4 h-4 text-amber-600 shrink-0" />
+          </div>
+          <div className="text-xl font-extrabold text-slate-900 mt-2 font-mono-code">
+            ₹{totalCashTransaction.toFixed(2)}
+          </div>
+          <div className="text-[10.5px] text-slate-500 mt-1 font-mono-code">
+            Sale Cash <strong>₹{cashSalesTotal.toFixed(2)}</strong> + Float{' '}
+            <strong>₹{openingFloat.toFixed(2)}</strong>
+          </div>
+        </div>
+
+        <div className="bg-white p-4 rounded-2xl border border-slate-200 shadow-sm">
+          <div className="flex items-center justify-between gap-1">
+            <span className="text-[11px] font-semibold text-slate-500 uppercase leading-tight">
+              Cash Inflows &amp; Outflows
+            </span>
+            <div className="flex items-center gap-0.5 shrink-0">
+              <ArrowDownLeft className="w-4 h-4 text-emerald-600" />
+              <ArrowUpRight className="w-4 h-4 text-rose-600" />
+            </div>
+          </div>
+          <div className="flex items-baseline justify-between mt-2 font-mono-code gap-1">
+            <div>
+              <span className="text-[10px] text-slate-400 block">Inflows</span>
+              <span className="text-sm font-extrabold text-emerald-700">+₹{cashInflowsTotal.toFixed(2)}</span>
+            </div>
+            <div className="text-right">
+              <span className="text-[10px] text-slate-400 block">Outflows</span>
+              <span className="text-sm font-extrabold text-rose-600">-₹{cashOutflowsTotal.toFixed(2)}</span>
+            </div>
+          </div>
+          <div className="text-[10.5px] text-slate-500 mt-1 leading-tight">
+            Vouchers, Cash Purchases, Refunds &amp; Contra
+          </div>
+        </div>
+
+        <div className="bg-emerald-50/40 p-4 rounded-2xl border-2 border-emerald-300 shadow-sm">
+          <div className="flex items-center justify-between gap-1">
+            <span className="text-[11px] font-bold text-emerald-900 uppercase leading-tight">
+              Cash Should Be Available in Drawer
+            </span>
+            <Banknote className="w-4 h-4 text-emerald-700 shrink-0" />
+          </div>
+          <div className="text-xl font-black text-emerald-800 mt-2 font-mono-code">
+            ₹{expectedCashInDrawer.toFixed(2)}
+          </div>
+          <div className="text-[10.5px] text-emerald-900/80 mt-1 font-mono-code leading-snug">
+            ₹{totalCashTransaction.toFixed(2)} + ₹{cashInflowsTotal.toFixed(2)} − ₹
+            {cashOutflowsTotal.toFixed(2)}
+          </div>
+          <div className="text-[10px] text-emerald-700 font-semibold mt-0.5">
+            Net Cash After Inflows / Outflows
+          </div>
+        </div>
+
+        <div className="bg-white p-4 rounded-2xl border border-slate-200 shadow-sm">
+          <div className="flex items-center justify-between gap-1">
+            <span className="text-[11px] font-semibold text-slate-500 uppercase leading-tight">
+              UPI &amp; Member Credit ({daySalesSummary.invoiceCount} Bills)
+            </span>
+            <QrCode className="w-4 h-4 text-emerald-600 shrink-0" />
+          </div>
+          <div className="text-xl font-extrabold text-emerald-700 mt-2 font-mono-code">
+            ₹{upiSalesTotal.toFixed(2)}
+          </div>
+          <div className="text-[10.5px] text-slate-500 mt-1 flex items-center justify-between font-mono-code">
+            <span>UPI Settled</span>
+            {creditSalesTotal > 0 && (
+              <span className="text-amber-700 font-bold flex items-center gap-1">
+                <CreditCard className="w-3 h-3" />
+                Credit: ₹{creditSalesTotal.toFixed(2)}
+              </span>
             )}
           </div>
         </div>
@@ -499,6 +536,16 @@ export const CashDrawerSummary: React.FC<CashDrawerSummaryProps> = ({
               className="px-3 py-1.5 rounded-lg bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border border-emerald-200 font-bold text-xs cursor-pointer"
             >
               Auto-Fill Expected Cash (₹{expectedCashInDrawer.toFixed(0)})
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setOpeningFloat(0);
+                setCounts({ ...ZERO_COUNTS });
+              }}
+              className="px-2.5 py-1.5 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 border border-slate-200 font-bold text-xs cursor-pointer"
+            >
+              Reset to 0
             </button>
           </div>
         </div>

@@ -1,4 +1,4 @@
-import React, { useState, useRef, useEffect } from 'react';
+import React, { useState, useRef, useEffect, useMemo } from 'react';
 import {
   X,
   Plus,
@@ -15,25 +15,31 @@ import {
   Banknote,
   Package,
   Percent,
+  Wallet,
 } from 'lucide-react';
 import {
+  AccountLedgerVoucher,
   Product,
   UnitType,
   PartyAccount,
   PurchaseCommissionMode,
   PurchaseCommissionType,
+  PurchasePaymentStatus,
+  PurchaseTransaction,
+  ReturnNote,
 } from '../types';
 import {
   checkDuplicateBarcode,
   generateUniqueBarcode,
 } from '../utils/productImages';
+import { computeSupplierLedger } from '../utils/supplierLedger';
 import { SupplierFormModal, SupplierSaveResult } from './SupplierFormModal';
 
 export interface NewProductPurchaseMeta {
   supplierId?: string;
   supplierName?: string;
   supplierInvoiceNo?: string;
-  paymentStatus?: 'CREDIT' | 'CASH' | 'BANK_UPI';
+  paymentStatus?: PurchasePaymentStatus;
   supplierNote?: string;
   commissionType?: PurchaseCommissionType;
   commissionPercent?: number;
@@ -50,6 +56,9 @@ interface ProductFormModalProps {
   existingProducts: Product[];
   categories: string[];
   suppliers?: PartyAccount[];
+  purchaseTransactions?: PurchaseTransaction[];
+  accountVouchers?: AccountLedgerVoucher[];
+  returnNotes?: ReturnNote[];
   onSaveSupplier?: (supplier: PartyAccount) => Promise<SupplierSaveResult>;
   onSaveProduct: (
     productData: Omit<Product, 'id'>,
@@ -68,7 +77,7 @@ interface ProductFormModalProps {
       supplierId?: string;
       supplierName?: string;
       supplierInvoiceNo?: string;
-      paymentStatus?: 'CREDIT' | 'CASH' | 'BANK_UPI';
+      paymentStatus?: PurchasePaymentStatus;
       unit?: UnitType;
       minStockLevel?: number;
       sellingPrice?: number;
@@ -94,6 +103,9 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
   existingProducts,
   categories,
   suppliers = [],
+  purchaseTransactions = [],
+  accountVouchers = [],
+  returnNotes = [],
   onSaveSupplier,
   onSaveProduct,
   onFillExistingProduct,
@@ -117,11 +129,12 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
   const [gstPercent, setGstPercent] = useState<number | ''>(0);
   const [batchNo, setBatchNo] = useState('');
   const [expiryDate, setExpiryDate] = useState('');
+  const [expiryNA, setExpiryNA] = useState(false);
   const [hsnCode, setHsnCode] = useState('3105');
   const [description, setDescription] = useState('');
   const [supplierId, setSupplierId] = useState('');
   const [supplierInvoiceNo, setSupplierInvoiceNo] = useState('');
-  const [paymentStatus, setPaymentStatus] = useState<'CREDIT' | 'CASH' | 'BANK_UPI'>('BANK_UPI');
+  const [paymentStatus, setPaymentStatus] = useState<PurchasePaymentStatus>('BANK_UPI');
   const [supplierNote, setSupplierNote] = useState('');
   const [commissionType, setCommissionType] = useState<PurchaseCommissionType>('NONE');
   const [commissionInput, setCommissionInput] = useState('');
@@ -130,7 +143,28 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
   const [showCreditConfirm, setShowCreditConfirm] = useState(false);
   const [isQuickAddSupplierOpen, setIsQuickAddSupplierOpen] = useState(false);
 
-  const activeSuppliers = suppliers.filter((s) => s.isActive !== false);
+  const activeSuppliers = useMemo(
+    () => suppliers.filter((s) => s.isActive !== false),
+    [suppliers]
+  );
+
+  const selectedSupplierObj = useMemo(
+    () => (supplierId && supplierId !== '__NA__' ? suppliers.find((s) => s.id === supplierId) || null : null),
+    [suppliers, supplierId]
+  );
+
+  const selectedSupplierLedger = useMemo(() => {
+    if (!selectedSupplierObj) return null;
+    return computeSupplierLedger(
+      selectedSupplierObj,
+      purchaseTransactions,
+      accountVouchers,
+      returnNotes
+    );
+  }, [selectedSupplierObj, purchaseTransactions, accountVouchers, returnNotes]);
+
+  const supplierAdvanceAmt = selectedSupplierLedger?.availableAdvance ?? 0;
+  const supplierCreditorAmt = selectedSupplierLedger?.outstandingBalance ?? 0;
 
   const numSellingPrice = sellingPrice === '' ? 0 : Number(sellingPrice);
   const numPurchasePrice = costPrice === '' ? 0 : Number(costPrice);
@@ -242,6 +276,62 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
     duplicateCheck.isDuplicate &&
     (duplicateCheck.duplicateProduct?.name || '').trim().toLowerCase() !== (name || '').trim().toLowerCase();
 
+  // Mandatory validation: every visible field must be filled (user may enter/select "NA" where applicable)
+  const missingRequiredFields: string[] = [];
+  if (!category.trim()) missingRequiredFields.push('Product Category');
+  if (!name.trim()) missingRequiredFields.push('Product Name');
+  if (!barcode.trim()) missingRequiredFields.push('Barcode');
+  if (!unit || unit === '0') missingRequiredFields.push('Unit Type');
+  if (isEditing) {
+    if (stock === '' || !Number.isFinite(Number(stock)) || Number(stock) < 0) {
+      missingRequiredFields.push('Available Stock');
+    }
+  } else {
+    if (stock === '' || !Number.isFinite(Number(stock)) || Number(stock) <= 0) {
+      missingRequiredFields.push(matchedExistingProduct ? 'Quantity to Add' : 'Initial Stock');
+    }
+  }
+  if (minStockLevel === '' || !Number.isFinite(Number(minStockLevel)) || Number(minStockLevel) < 0) {
+    missingRequiredFields.push('Min Alert Level');
+  }
+  if (costPrice === '' || !Number.isFinite(Number(costPrice)) || Number(costPrice) < 0) {
+    missingRequiredFields.push('Purchase Price');
+  }
+  if (sellingPrice === '' || !Number.isFinite(Number(sellingPrice)) || Number(sellingPrice) <= 0) {
+    missingRequiredFields.push('Selling Price');
+  }
+  if (gstPercent === '' || !Number.isFinite(Number(gstPercent)) || Number(gstPercent) < 0) {
+    missingRequiredFields.push('GST %');
+  }
+  if (!hsnCode.trim()) missingRequiredFields.push('HSN / SAC Code');
+  if (!batchNo.trim()) missingRequiredFields.push('Batch Number');
+  if (!expiryNA && !expiryDate.trim()) missingRequiredFields.push('Expiry Date');
+
+  if (!isEditing) {
+    if (paymentStatus === 'ADVANCE') {
+      if (!supplierId || supplierId === '__NA__') {
+        missingRequiredFields.push('Supplier (for Advance)');
+      }
+    } else if (!supplierId) {
+      missingRequiredFields.push('Supplier / Company');
+    }
+    if (!paymentStatus) missingRequiredFields.push('Settlement Mode');
+    if (!supplierInvoiceNo.trim()) missingRequiredFields.push('Bill / Chalan No.');
+    if (!supplierNote.trim()) missingRequiredFields.push('Remarks');
+    if (commissionType !== 'NONE') {
+      if (
+        commissionInput.trim() === '' ||
+        !Number.isFinite(Number(commissionInput)) ||
+        Number(commissionInput) <= 0
+      ) {
+        missingRequiredFields.push('Commission Value');
+      }
+      if (!commissionNote.trim()) missingRequiredFields.push('Commission Note');
+    }
+  }
+
+  const isFormComplete = !isConflictingDuplicate && missingRequiredFields.length === 0;
+
   // Close dropdowns when clicking outside
   useEffect(() => {
     const handleClickOutside = (e: MouseEvent) => {
@@ -272,6 +362,7 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
       setGstPercent(productToEdit.gstPercent ?? 5);
       setBatchNo(productToEdit.batchNo || '');
       setExpiryDate(productToEdit.expiryDate || '');
+      setExpiryNA(false);
       setHsnCode(
         productToEdit.hsnCode ||
           ((productToEdit.category || '').toLowerCase().includes('pesti') ? '3808' : '3105')
@@ -291,6 +382,7 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
       setGstPercent(5);
       setBatchNo('');
       setExpiryDate('');
+      setExpiryNA(false);
       setHsnCode(initialCat.toLowerCase().includes('pesti') ? '3808' : '3105');
       setDescription('');
     }
@@ -355,6 +447,7 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
     setMinStockLevel(prod.minStockLevel ?? '');
     setBatchNo(prod.batchNo || '');
     setExpiryDate(prod.expiryDate || '');
+    setExpiryNA(false);
     setHsnCode(
       prod.hsnCode || ((prod.category || '').toLowerCase().includes('pesti') ? '3808' : '3105')
     );
@@ -395,6 +488,7 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
     setGstPercent(0);
     setBatchNo('');
     setExpiryDate('');
+    setExpiryNA(false);
     setDescription('');
     setUnit('KG');
 
@@ -429,6 +523,7 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
     setCostPrice('');
     setBatchNo('');
     setExpiryDate('');
+    setExpiryNA(false);
     setDescription('');
     setUnit('KG');
 
@@ -453,14 +548,15 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
     setTimeout(() => setCategoryFeedback(null), 3000);
   };
 
-  // Execute the final save (either directly for Bank/Cash or after Sundry Creditor reconfirmation)
+  // Execute the final save (either directly for Bank/Cash/Advance or after Sundry Creditor reconfirmation)
   const executeFinalSave = () => {
-    if (!name.trim()) return;
-    if (isConflictingDuplicate) return;
+    if (!isFormComplete) return;
 
-    const matchedSupplier = suppliers.find((s) => s.id === supplierId);
+    const resolvedSupplierId = supplierId && supplierId !== '__NA__' ? supplierId : undefined;
+    const matchedSupplier = resolvedSupplierId ? suppliers.find((s) => s.id === resolvedSupplierId) : undefined;
+    const resolvedExpiryDate = expiryNA ? undefined : expiryDate.trim() || undefined;
     const purchaseMeta: NewProductPurchaseMeta = {
-      supplierId: supplierId || undefined,
+      supplierId: resolvedSupplierId,
       supplierName: matchedSupplier?.name || undefined,
       supplierInvoiceNo: supplierInvoiceNo.trim() || undefined,
       paymentStatus,
@@ -480,7 +576,7 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
         purchasePrice: numPurchasePrice,
         gstPercent: numGstPercent,
         batchNo: batchNo.trim() || matchedExistingProduct.batchNo,
-        expiryDate: expiryDate ? expiryDate : matchedExistingProduct.expiryDate,
+        expiryDate: resolvedExpiryDate,
         unit: unit || matchedExistingProduct.unit,
         minStockLevel: minStockLevel === '' ? matchedExistingProduct.minStockLevel : Number(minStockLevel),
         sellingPriceWD: numSellingPrice > 0 ? numSellingPrice : matchedExistingProduct.sellingPriceWD,
@@ -525,7 +621,7 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
       stock: stock === '' ? 0 : Number(stock),
       minStockLevel: minStockLevel === '' ? 0 : Number(minStockLevel),
       batchNo: batchNo.trim() || `B-${new Date().getFullYear()}-${Math.floor(100 + Math.random() * 900)}`,
-      expiryDate: expiryDate ? expiryDate : undefined,
+      expiryDate: resolvedExpiryDate,
       hsnCode: hsnCode.trim() || (category.toLowerCase().includes('pesti') ? '3808' : '3105'),
       image: '',
       description: description.trim(),
@@ -539,9 +635,7 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
   // Form submission — asks for explicit reconfirmation if Sundry Creditor (On Credit) is selected
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
-    if (!name.trim()) return;
-    if (isConflictingDuplicate) return;
-    if (!isEditing && matchedExistingProduct && (!stock || Number(stock) <= 0)) return;
+    if (!isFormComplete) return;
 
     if (!isEditing && paymentStatus === 'CREDIT') {
       setShowCreditConfirm(true);
@@ -1066,14 +1160,15 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
             <div>
               <label className="text-xs font-bold text-slate-700 block mb-1">
-                Unit Type
+                Unit Type *
               </label>
               <select
                 value={unit}
                 onChange={(e) => setUnit(e.target.value as UnitType)}
                 className="w-full px-3 py-2 text-xs border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-emerald-500 font-semibold bg-white text-slate-800"
+                required
               >
-                <option value="0">0 (Default Zero - Configure Later)</option>
+                <option value="0">0 (Select a valid unit)</option>
                 <option value="KG">KG (Kilogram - Selling in Grams)</option>
                 <option value="GM">GM (Gram)</option>
                 <option value="LTR">LTR (Litre - Selling in ML)</option>
@@ -1088,15 +1183,15 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
             <div>
               <label className="text-xs font-bold text-slate-700 block mb-1">
                 {isEditing
-                  ? 'Available Stock'
+                  ? 'Available Stock *'
                   : matchedExistingProduct
                   ? 'Quantity to Add / Fill *'
-                  : 'Initial Stock'}
+                  : 'Initial Stock *'}
               </label>
               <input
                 type="number"
                 step="0.5"
-                min={!isEditing && matchedExistingProduct ? '0.001' : '0'}
+                min={!isEditing ? '0.001' : '0'}
                 placeholder={!isEditing && matchedExistingProduct ? 'Qty to fill (e.g. 25)' : 'e.g. 50'}
                 value={stock}
                 onChange={(e) => setStock(e.target.value === '' ? '' : parseFloat(e.target.value))}
@@ -1105,6 +1200,7 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
                     ? 'border-teal-400 bg-teal-50/40 focus:ring-teal-500'
                     : 'border-slate-300 focus:ring-emerald-500'
                 }`}
+                required
               />
               {!isEditing && matchedExistingProduct && (
                 <span className="text-[10px] font-mono-code font-bold text-teal-700 block mt-1">
@@ -1117,16 +1213,17 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
 
             <div>
               <label className="text-xs font-bold text-slate-700 block mb-1">
-                Min Alert Level
+                Min Alert Level *
               </label>
               <input
                 type="number"
                 step="1"
-                min="1"
+                min="0"
                 placeholder="e.g. 15"
                 value={minStockLevel}
                 onChange={(e) => setMinStockLevel(e.target.value === '' ? '' : parseFloat(e.target.value))}
                 className="w-full px-3 py-2 text-xs border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-emerald-500 font-mono-code placeholder:text-slate-400 placeholder:font-normal"
+                required
               />
             </div>
           </div>
@@ -1150,7 +1247,7 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
               {/* 1. Purchase Price-WD GST (Buy Cost Without GST) */}
               <div>
                 <label className="text-[11px] font-bold text-slate-700 block mb-1 truncate" title="Purchase Price-WD GST (Without GST) (₹)">
-                  Purchase Price-WD GST (₹)
+                  Purchase Price-WD GST (₹) *
                 </label>
                 <input
                   type="number"
@@ -1164,6 +1261,7 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
                       ? 'bg-red-600 text-white font-bold border-red-700 placeholder:text-red-200 ring-2 ring-red-400'
                       : 'bg-white border-slate-300 text-slate-800 focus:ring-2 focus:ring-emerald-500 placeholder:text-slate-400'
                   }`}
+                  required
                 />
                 <span className={`text-[9px] font-mono-code block mt-1 truncate ${isPurchasePriceHigher ? 'text-red-600 font-bold' : 'text-slate-400'}`}>
                   {isPurchasePriceHigher
@@ -1199,7 +1297,7 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
               {/* 3. GST Charge (without slab buttons) */}
               <div>
                 <label className="text-[11px] font-bold text-slate-700 block mb-1 truncate" title="GST Charge (%)">
-                  GST Charge (%)
+                  GST Charge (%) *
                 </label>
                 <div className="relative">
                   <input
@@ -1211,6 +1309,7 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
                     value={gstPercent}
                     onChange={(e) => setGstPercent(e.target.value === '' ? '' : parseFloat(e.target.value))}
                     className="w-full px-2.5 py-1.5 pr-6 text-xs border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-emerald-500 font-mono-code font-bold bg-white text-slate-800 placeholder:text-slate-400"
+                    required
                   />
                   <span className="absolute right-2 top-1/2 -translate-y-1/2 text-xs font-bold text-slate-400 pointer-events-none">
                     %
@@ -1361,64 +1460,134 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
             )}
           </div>
 
-          {/* HSN/SAC Code, Batch & Expiry */}
+          {/* HSN/SAC Code, Batch & Expiry (All Mandatory — or enter/mark NA) */}
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 pt-1">
             <div>
-              <label className="text-[11px] font-semibold text-slate-600 block mb-1">
-                HSN / SAC Code (GSTR-1)
-              </label>
+              <div className="flex items-center justify-between gap-1 mb-1">
+                <label className="text-[11px] font-bold text-slate-700">
+                  HSN / SAC Code *
+                </label>
+                <button
+                  type="button"
+                  onClick={() => setHsnCode('NA')}
+                  className="text-[9.5px] font-bold px-1.5 py-0.5 rounded border border-slate-300 bg-slate-100 hover:bg-slate-200 text-slate-700 transition-colors cursor-pointer"
+                  title="Fill NA if not applicable"
+                >
+                  NA
+                </button>
+              </div>
               <input
                 type="text"
-                placeholder="e.g. 3105 (Fert) / 3808 (Pest)"
+                placeholder="e.g. 3105 / 3808 or NA"
                 value={hsnCode}
                 onChange={(e) => setHsnCode(e.target.value)}
-                className="w-full px-3 py-1.5 text-xs border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-emerald-500 font-mono-code font-bold text-slate-800 placeholder:text-slate-400"
+                className={`w-full px-3 py-1.5 text-xs border rounded-lg focus:outline-none focus:ring-2 focus:ring-emerald-500 font-mono-code font-bold text-slate-800 placeholder:text-slate-400 ${
+                  !hsnCode.trim() ? 'border-amber-400 bg-amber-50/30' : 'border-slate-300 bg-white'
+                }`}
+                required
               />
             </div>
 
             <div>
-              <label className="text-[11px] font-semibold text-slate-500 block mb-1">
-                Batch Number (Optional)
-              </label>
+              <div className="flex items-center justify-between gap-1 mb-1">
+                <label className="text-[11px] font-bold text-slate-700">
+                  Batch Number *
+                </label>
+                <button
+                  type="button"
+                  onClick={() => setBatchNo('NA')}
+                  className="text-[9.5px] font-bold px-1.5 py-0.5 rounded border border-slate-300 bg-slate-100 hover:bg-slate-200 text-slate-700 transition-colors cursor-pointer"
+                  title="Fill NA if no batch number"
+                >
+                  NA
+                </button>
+              </div>
               <input
                 type="text"
-                placeholder="e.g. B-2026-598"
+                placeholder="e.g. B-2026-598 or NA"
                 value={batchNo}
                 onChange={(e) => setBatchNo(e.target.value)}
-                className="w-full px-3 py-1.5 text-xs border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-emerald-500 font-mono-code text-slate-600 placeholder:text-slate-400"
+                className={`w-full px-3 py-1.5 text-xs border rounded-lg focus:outline-none focus:ring-2 focus:ring-emerald-500 font-mono-code text-slate-700 placeholder:text-slate-400 ${
+                  !batchNo.trim() ? 'border-amber-400 bg-amber-50/30' : 'border-slate-300 bg-white'
+                }`}
+                required
               />
             </div>
 
             <div>
-              <label className="text-[11px] font-semibold text-slate-500 block mb-1">
-                Expiry Date (Optional)
-              </label>
-              <input
-                type="date"
-                value={expiryDate}
-                onChange={(e) => setExpiryDate(e.target.value)}
-                className="w-full px-3 py-1.5 text-xs border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-emerald-500 text-slate-600"
-              />
+              <div className="flex items-center justify-between gap-1 mb-1">
+                <label className="text-[11px] font-bold text-slate-700">
+                  Expiry Date *
+                </label>
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (expiryNA) {
+                      setExpiryNA(false);
+                    } else {
+                      setExpiryNA(true);
+                      setExpiryDate('');
+                    }
+                  }}
+                  className={`text-[9.5px] font-bold px-1.5 py-0.5 rounded border transition-colors cursor-pointer ${
+                    expiryNA
+                      ? 'bg-emerald-600 text-white border-emerald-600'
+                      : 'border-slate-300 bg-slate-100 hover:bg-slate-200 text-slate-700'
+                  }`}
+                  title={expiryNA ? 'Switch back to date picker' : 'Mark Expiry Date as NA'}
+                >
+                  {expiryNA ? 'NA ✓' : 'NA'}
+                </button>
+              </div>
+              {expiryNA ? (
+                <div className="w-full px-3 py-1.5 text-xs border border-emerald-300 bg-emerald-50/70 rounded-lg font-mono-code font-bold text-emerald-800 flex items-center justify-between">
+                  <span>NA (No Expiry)</span>
+                  <button
+                    type="button"
+                    onClick={() => setExpiryNA(false)}
+                    className="text-[10px] font-sans font-bold text-emerald-700 hover:text-emerald-950 underline cursor-pointer"
+                  >
+                    Set Date
+                  </button>
+                </div>
+              ) : (
+                <input
+                  type="date"
+                  value={expiryDate}
+                  onChange={(e) => {
+                    setExpiryDate(e.target.value);
+                    if (e.target.value) setExpiryNA(false);
+                  }}
+                  className={`w-full px-3 py-1.5 text-xs border rounded-lg focus:outline-none focus:ring-2 focus:ring-emerald-500 text-slate-700 ${
+                    !expiryDate.trim() ? 'border-amber-400 bg-amber-50/30' : 'border-slate-300 bg-white'
+                  }`}
+                  required
+                />
+              )}
             </div>
           </div>
 
           {/* FINAL STEP: Supplier & Purchase Payment Mode (Default: Bank / NEFT / UPI) */}
           {!isEditing && (
             <div
-              className={`p-3.5 rounded-xl border space-y-2.5 transition-colors ${
+              className={`p-3.5 rounded-xl border space-y-3 transition-colors ${
                 paymentStatus === 'CREDIT'
                   ? 'bg-amber-50/90 border-amber-300'
+                  : paymentStatus === 'ADVANCE'
+                  ? 'bg-teal-50/80 border-teal-300'
                   : paymentStatus === 'CASH'
                   ? 'bg-emerald-50/70 border-emerald-200'
                   : 'bg-sky-50/70 border-sky-200'
               }`}
             >
-              <div className="flex flex-wrap items-center justify-between gap-1">
+              <div className="flex flex-wrap items-center justify-between gap-1.5">
                 <label className="text-xs font-extrabold text-slate-900 flex items-center gap-1.5">
                   <Banknote
                     className={`w-3.5 h-3.5 ${
                       paymentStatus === 'CREDIT'
                         ? 'text-amber-600'
+                        : paymentStatus === 'ADVANCE'
+                        ? 'text-teal-600'
                         : paymentStatus === 'CASH'
                         ? 'text-emerald-600'
                         : 'text-sky-600'
@@ -1430,6 +1599,8 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
                   className={`text-[10px] font-bold px-2 py-0.5 rounded bg-white border ${
                     paymentStatus === 'CREDIT'
                       ? 'border-amber-300 text-amber-900'
+                      : paymentStatus === 'ADVANCE'
+                      ? 'border-teal-300 text-teal-900'
                       : paymentStatus === 'CASH'
                       ? 'border-emerald-300 text-emerald-900'
                       : 'border-sky-300 text-sky-900'
@@ -1437,92 +1608,228 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
                 >
                   {paymentStatus === 'CREDIT'
                     ? 'Sundry Creditors · Reconfirmation Required'
+                    : paymentStatus === 'ADVANCE'
+                    ? 'Adjusts from Supplier Advance Balance'
                     : paymentStatus === 'BANK_UPI'
                     ? 'Default · Deducts from Bank / NEFT / UPI'
                     : 'Deducts from Cash Drawer'}
                 </span>
               </div>
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                <div>
-                  <label className="text-[11px] font-bold text-slate-700 block mb-1">
-                    Purchase Settlement Mode *
+
+              {/* Row 1: Full-Width Supplier / Company Master Selector */}
+              <div className="w-full">
+                <div className="flex items-center justify-between gap-2 mb-1">
+                  <label className="text-[11px] font-bold text-slate-700">
+                    Supplier / Company Master *{' '}
+                    {paymentStatus === 'ADVANCE' ? '(Select Registered Supplier)' : '(or choose NA)'}
                   </label>
-                  <select
-                    value={paymentStatus}
-                    onChange={(e) => {
-                      setPaymentStatus(e.target.value as 'CREDIT' | 'CASH' | 'BANK_UPI');
-                      setShowCreditConfirm(false);
-                    }}
-                    className={`w-full px-3 py-2 text-xs border rounded-lg focus:outline-none focus:ring-2 font-bold ${
-                      paymentStatus === 'CREDIT'
-                        ? 'bg-amber-100/80 border-amber-400 text-amber-950 focus:ring-amber-500'
-                        : paymentStatus === 'BANK_UPI'
-                        ? 'bg-white border-sky-400 text-sky-950 focus:ring-sky-500'
-                        : 'bg-white border-emerald-400 text-emerald-950 focus:ring-emerald-500'
+                  {onSaveSupplier && (
+                    <button
+                      type="button"
+                      onClick={() => setIsQuickAddSupplierOpen(true)}
+                      className="text-[10.5px] font-extrabold text-blue-700 hover:text-blue-900 bg-blue-50 hover:bg-blue-100 px-2 py-0.5 rounded-md border border-blue-200 inline-flex items-center gap-1 whitespace-nowrap shrink-0 transition-colors cursor-pointer"
+                      title="Register a new supplier directly from Purchase Entry"
+                    >
+                      <Plus className="w-3 h-3" />
+                      <span>New Supplier</span>
+                    </button>
+                  )}
+                </div>
+                <select
+                  value={supplierId}
+                  onChange={(e) => setSupplierId(e.target.value)}
+                  className={`w-full px-3 py-2 text-xs bg-white border rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500 font-semibold text-slate-800 ${
+                    !supplierId || (paymentStatus === 'ADVANCE' && supplierId === '__NA__')
+                      ? 'border-amber-400 bg-amber-50/30'
+                      : 'border-slate-300'
+                  }`}
+                  required
+                >
+                  <option value="">-- Select Supplier / Company (Required) --</option>
+                  {paymentStatus !== 'ADVANCE' && (
+                    <option value="__NA__">NA (General / Unspecified Supplier)</option>
+                  )}
+                  {activeSuppliers.map((s) => (
+                    <option key={s.id} value={s.id}>
+                      {s.supplierCode ? `[${s.supplierCode}] ` : ''}
+                      {s.name}
+                      {s.supplierCategory ? ` · ${s.supplierCategory}` : ''}
+                      {s.phone ? ` · ${s.phone}` : ''}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              {/* Row 2: Live Supplier Advance & Sundry Creditors Balance Boxes (always show amount or ₹0.00) */}
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                <div
+                  className={`px-3 py-2 rounded-lg border flex items-center justify-between gap-2 ${
+                    supplierAdvanceAmt > 0
+                      ? 'bg-teal-50 border-teal-300 text-teal-950'
+                      : 'bg-white border-slate-200 text-slate-600'
+                  }`}
+                >
+                  <div className="min-w-0">
+                    <span className="text-[10px] font-bold uppercase tracking-wide block text-teal-700">
+                      Available Advance Amount
+                    </span>
+                    <span className="text-[10px] text-slate-500 block truncate">
+                      {selectedSupplierObj
+                        ? supplierAdvanceAmt > 0
+                          ? 'Prepaid credit ready to adjust'
+                          : 'No advance balance available'
+                        : 'Select a supplier to check advance'}
+                    </span>
+                  </div>
+                  <div
+                    className={`text-sm font-black font-mono-code shrink-0 ${
+                      supplierAdvanceAmt > 0 ? 'text-teal-700' : 'text-slate-400'
                     }`}
                   >
-                    <option value="BANK_UPI">Paid Immediately via Bank / NEFT / UPI (Default)</option>
-                    <option value="CASH">Paid Immediately via Cash Drawer</option>
-                    <option value="CREDIT">On Credit (Sundry Creditors — Pay Later)</option>
-                  </select>
+                    ₹{supplierAdvanceAmt.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                  </div>
+                </div>
+
+                <div
+                  className={`px-3 py-2 rounded-lg border flex items-center justify-between gap-2 ${
+                    supplierCreditorAmt > 0
+                      ? 'bg-amber-50 border-amber-300 text-amber-950'
+                      : 'bg-white border-slate-200 text-slate-600'
+                  }`}
+                >
+                  <div className="min-w-0">
+                    <span className="text-[10px] font-bold uppercase tracking-wide block text-amber-800">
+                      Sundry Creditors (Payable Due)
+                    </span>
+                    <span className="text-[10px] text-slate-500 block truncate">
+                      {selectedSupplierObj
+                        ? supplierCreditorAmt > 0
+                          ? 'Existing payable due to supplier'
+                          : 'No pending payable due'
+                        : 'Select a supplier to check dues'}
+                    </span>
+                  </div>
+                  <div
+                    className={`text-sm font-black font-mono-code shrink-0 ${
+                      supplierCreditorAmt > 0 ? 'text-amber-700' : 'text-slate-400'
+                    }`}
+                  >
+                    ₹{supplierCreditorAmt.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                  </div>
+                </div>
+              </div>
+
+              {/* Row 3: Purchase Settlement Mode */}
+              <div>
+                <label className="text-[11px] font-bold text-slate-700 block mb-1">
+                  Purchase Settlement Mode *
+                </label>
+                <select
+                  value={paymentStatus}
+                  onChange={(e) => {
+                    const nextStatus = e.target.value as PurchasePaymentStatus;
+                    setPaymentStatus(nextStatus);
+                    if (nextStatus === 'ADVANCE' && supplierId === '__NA__') {
+                      setSupplierId('');
+                    }
+                    setShowCreditConfirm(false);
+                  }}
+                  className={`w-full px-3 py-2 text-xs border rounded-lg focus:outline-none focus:ring-2 font-bold ${
+                    paymentStatus === 'CREDIT'
+                      ? 'bg-amber-100/80 border-amber-400 text-amber-950 focus:ring-amber-500'
+                      : paymentStatus === 'ADVANCE'
+                      ? 'bg-teal-100/70 border-teal-400 text-teal-950 focus:ring-teal-500'
+                      : paymentStatus === 'BANK_UPI'
+                      ? 'bg-white border-sky-400 text-sky-950 focus:ring-sky-500'
+                      : 'bg-white border-emerald-400 text-emerald-950 focus:ring-emerald-500'
+                  }`}
+                >
+                  <option value="BANK_UPI">Paid Immediately via Bank / NEFT / UPI (Default)</option>
+                  <option value="CASH">Paid Immediately via Cash Drawer</option>
+                  <option value="ADVANCE">Payment from Advance (Adjust Supplier Advance)</option>
+                  <option value="CREDIT">On Credit (Sundry Creditors — Pay Later)</option>
+                </select>
+
+                {paymentStatus === 'ADVANCE' && (
+                  <div className="mt-1.5 px-2.5 py-1.5 rounded-lg bg-white/90 border border-teal-200 text-[11px] flex flex-wrap items-center justify-between gap-2">
+                    {!selectedSupplierObj ? (
+                      <span className="text-rose-700 font-bold flex items-center gap-1">
+                        <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+                        <span>Please select a Supplier above to adjust payment from Advance.</span>
+                      </span>
+                    ) : netPayableAmount > supplierAdvanceAmt ? (
+                      <span className="text-amber-800 font-semibold flex items-center gap-1">
+                        <Wallet className="w-3.5 h-3.5 text-amber-600 shrink-0" />
+                        <span>
+                          Uses ₹{supplierAdvanceAmt.toFixed(2)} advance; remaining{' '}
+                          <strong>₹{(netPayableAmount - supplierAdvanceAmt).toFixed(2)}</strong> posts to Sundry Creditors.
+                        </span>
+                      </span>
+                    ) : (
+                      <span className="text-teal-800 font-semibold flex items-center gap-1">
+                        <Wallet className="w-3.5 h-3.5 text-teal-600 shrink-0" />
+                        <span>
+                          Fully covered by Advance · Remaining Advance after bill:{' '}
+                          <strong className="font-mono-code">
+                            ₹{Math.max(0, supplierAdvanceAmt - netPayableAmount).toFixed(2)}
+                          </strong>
+                        </span>
+                      </span>
+                    )}
+                  </div>
+                )}
+              </div>
+
+              {/* Row 4: Bill / Chalan No. & Remarks (Mandatory — or enter NA) */}
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <div className="flex items-center justify-between gap-1 mb-1">
+                    <label className="text-[11px] font-bold text-slate-700">
+                      Supplier Bill / Chalan No. *
+                    </label>
+                    <button
+                      type="button"
+                      onClick={() => setSupplierInvoiceNo('NA')}
+                      className="text-[9.5px] font-bold px-1.5 py-0.5 rounded border border-slate-300 bg-white hover:bg-slate-100 text-slate-700 transition-colors cursor-pointer"
+                      title="Fill NA if no bill / chalan number"
+                    >
+                      NA
+                    </button>
+                  </div>
+                  <input
+                    type="text"
+                    placeholder="e.g. IFFCO/26-27/1042 or NA"
+                    value={supplierInvoiceNo}
+                    onChange={(e) => setSupplierInvoiceNo(e.target.value)}
+                    className={`w-full px-3 py-1.5 text-xs bg-white border rounded-lg focus:outline-none focus:ring-2 focus:ring-sky-500 font-mono-code text-slate-800 ${
+                      !supplierInvoiceNo.trim() ? 'border-amber-400 bg-amber-50/30' : 'border-slate-300'
+                    }`}
+                    required
+                  />
                 </div>
                 <div>
                   <div className="flex items-center justify-between gap-1 mb-1">
                     <label className="text-[11px] font-bold text-slate-700">
-                      Supplier / Company Master {paymentStatus === 'CREDIT' ? '(Recommended)' : '(Optional)'}
+                      Supplier Note / Remarks *
                     </label>
-                    {onSaveSupplier && (
-                      <button
-                        type="button"
-                        onClick={() => setIsQuickAddSupplierOpen(true)}
-                        className="text-[10px] font-extrabold text-blue-700 hover:text-blue-900 bg-blue-50 hover:bg-blue-100 px-1.5 py-0.5 rounded border border-blue-200 inline-flex items-center gap-0.5 transition-colors cursor-pointer"
-                        title="Register a new supplier directly from Purchase Entry"
-                      >
-                        <Plus className="w-3 h-3" />
-                        <span>New Supplier</span>
-                      </button>
-                    )}
+                    <button
+                      type="button"
+                      onClick={() => setSupplierNote('NA')}
+                      className="text-[9.5px] font-bold px-1.5 py-0.5 rounded border border-slate-300 bg-white hover:bg-slate-100 text-slate-700 transition-colors cursor-pointer"
+                      title="Fill NA if no remarks"
+                    >
+                      NA
+                    </button>
                   </div>
-                  <select
-                    value={supplierId}
-                    onChange={(e) => setSupplierId(e.target.value)}
-                    className="w-full px-3 py-2 text-xs bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-sky-500 font-semibold text-slate-800"
-                  >
-                    <option value="">General / Unspecified Supplier</option>
-                    {activeSuppliers.map((s) => (
-                      <option key={s.id} value={s.id}>
-                        {s.supplierCode ? `[${s.supplierCode}] ` : ''}
-                        {s.name}
-                        {s.supplierCategory ? ` · ${s.supplierCategory}` : ''}
-                        {s.phone ? ` · ${s.phone}` : ''}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-              </div>
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                <div>
-                  <label className="text-[11px] font-semibold text-slate-600 block mb-1">
-                    Supplier Bill / Chalan No. (Optional)
-                  </label>
                   <input
                     type="text"
-                    placeholder="e.g. IFFCO/26-27/1042"
-                    value={supplierInvoiceNo}
-                    onChange={(e) => setSupplierInvoiceNo(e.target.value)}
-                    className="w-full px-3 py-1.5 text-xs bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-sky-500 font-mono-code text-slate-800"
-                  />
-                </div>
-                <div>
-                  <label className="text-[11px] font-semibold text-slate-600 block mb-1">
-                    Supplier Note / Remarks (Optional)
-                  </label>
-                  <input
-                    type="text"
-                    placeholder="e.g. NEFT Ref / 30-day credit terms"
+                    placeholder="e.g. NEFT Ref / 30-day credit terms or NA"
                     value={supplierNote}
                     onChange={(e) => setSupplierNote(e.target.value)}
-                    className="w-full px-3 py-1.5 text-xs bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-sky-500 text-slate-800"
+                    className={`w-full px-3 py-1.5 text-xs bg-white border rounded-lg focus:outline-none focus:ring-2 focus:ring-sky-500 text-slate-800 ${
+                      !supplierNote.trim() ? 'border-amber-400 bg-amber-50/30' : 'border-slate-300'
+                    }`}
+                    required
                   />
                 </div>
               </div>
@@ -1568,7 +1875,7 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
                   <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
                     <div>
                       <label className="text-[10.5px] font-bold text-emerald-900 block mb-1">
-                        {commissionType === 'PERCENT' ? 'Commission (%)' : 'Commission (₹)'}
+                        {commissionType === 'PERCENT' ? 'Commission (%) *' : 'Commission (₹) *'}
                       </label>
                       <input
                         type="number"
@@ -1579,6 +1886,7 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
                         onChange={(e) => setCommissionInput(e.target.value)}
                         placeholder={commissionType === 'PERCENT' ? 'e.g. 2.5' : 'e.g. 500'}
                         className="w-full px-2.5 py-1.5 text-xs bg-white border border-emerald-300 rounded-lg font-mono-code font-bold text-emerald-900 focus:outline-none focus:ring-2 focus:ring-emerald-500"
+                        required
                       />
                       {commissionAmount > 0 && (
                         <span className="text-[10px] font-mono-code font-bold text-emerald-700 block mt-0.5">
@@ -1588,7 +1896,7 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
                     </div>
                     <div>
                       <label className="text-[10.5px] font-bold text-emerald-900 block mb-1">
-                        Commission Mode
+                        Commission Mode *
                       </label>
                       <select
                         value={commissionMode}
@@ -1601,15 +1909,27 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
                       </select>
                     </div>
                     <div>
-                      <label className="text-[10.5px] font-bold text-emerald-900 block mb-1">
-                        Scheme / Note
-                      </label>
+                      <div className="flex items-center justify-between gap-1 mb-1">
+                        <label className="text-[10.5px] font-bold text-emerald-900">
+                          Scheme / Note *
+                        </label>
+                        <button
+                          type="button"
+                          onClick={() => setCommissionNote('NA')}
+                          className="text-[9px] font-bold px-1.5 py-0.5 rounded border border-emerald-300 bg-white hover:bg-emerald-50 text-emerald-800 cursor-pointer"
+                        >
+                          NA
+                        </button>
+                      </div>
                       <input
                         type="text"
                         value={commissionNote}
                         onChange={(e) => setCommissionNote(e.target.value)}
-                        placeholder="e.g. Company dealer margin"
-                        className="w-full px-2.5 py-1.5 text-xs bg-white border border-emerald-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-emerald-500"
+                        placeholder="e.g. Company dealer margin or NA"
+                        className={`w-full px-2.5 py-1.5 text-xs bg-white border rounded-lg focus:outline-none focus:ring-2 focus:ring-emerald-500 ${
+                          !commissionNote.trim() ? 'border-amber-400 bg-amber-50/30' : 'border-emerald-300'
+                        }`}
+                        required
                       />
                     </div>
                   </div>
@@ -1622,17 +1942,27 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
 
         {/* Modal Footer */}
         <div className="px-6 py-4 bg-slate-50 border-t border-slate-200 flex items-center justify-between gap-2 flex-wrap flex-shrink-0">
-          <div>
+          <div className="min-w-0 max-w-full sm:max-w-[58%]">
             {isConflictingDuplicate ? (
               <span className="text-xs font-bold text-rose-600 flex items-center gap-1">
-                <AlertTriangle className="w-3.5 h-3.5" />
+                <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
                 <span>Fix conflicting barcode before saving</span>
+              </span>
+            ) : missingRequiredFields.length > 0 ? (
+              <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-[11px] font-bold border bg-amber-50 border-amber-300 text-amber-900">
+                <AlertTriangle className="w-3.5 h-3.5 text-amber-600 shrink-0" />
+                <span className="truncate">
+                  Fill required (or NA): {missingRequiredFields.slice(0, 3).join(', ')}
+                  {missingRequiredFields.length > 3 ? ` +${missingRequiredFields.length - 3} more` : ''}
+                </span>
               </span>
             ) : !isEditing ? (
               <span
                 className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-[11px] font-bold border ${
                   paymentStatus === 'CREDIT'
                     ? 'bg-amber-50 border-amber-300 text-amber-900'
+                    : paymentStatus === 'ADVANCE'
+                    ? 'bg-teal-50 border-teal-300 text-teal-900'
                     : paymentStatus === 'BANK_UPI'
                     ? 'bg-sky-50 border-sky-300 text-sky-900'
                     : 'bg-emerald-50 border-emerald-300 text-emerald-900'
@@ -1642,6 +1972,8 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
                 <span>
                   {paymentStatus === 'CREDIT'
                     ? 'Mode: ON CREDIT (Sundry Creditors)'
+                    : paymentStatus === 'ADVANCE'
+                    ? 'Mode: Payment from Advance'
                     : paymentStatus === 'BANK_UPI'
                     ? 'Mode: Bank / NEFT / UPI (Default)'
                     : 'Mode: Cash Drawer'}
@@ -1660,17 +1992,17 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
             <button
               type="button"
               onClick={handleSubmit}
-              disabled={
-                isConflictingDuplicate ||
-                !category.trim() ||
-                !name.trim() ||
-                sellingPrice === '' ||
-                Number(sellingPrice) <= 0 ||
-                (!isEditing && Boolean(matchedExistingProduct) && (!stock || Number(stock) <= 0))
+              disabled={!isFormComplete}
+              title={
+                !isFormComplete && missingRequiredFields.length > 0
+                  ? `Complete required fields (or enter NA): ${missingRequiredFields.join(', ')}`
+                  : undefined
               }
-              className={`px-5 py-2.5 disabled:bg-slate-300 disabled:cursor-not-allowed text-white rounded-xl text-xs font-bold flex items-center gap-1.5 shadow transition-all ${
+              className={`px-5 py-2.5 disabled:bg-slate-300 disabled:text-slate-500 disabled:cursor-not-allowed text-white rounded-xl text-xs font-bold flex items-center gap-1.5 shadow transition-all ${
                 !isEditing && paymentStatus === 'CREDIT'
                   ? 'bg-amber-600 hover:bg-amber-700'
+                  : !isEditing && paymentStatus === 'ADVANCE'
+                  ? 'bg-teal-600 hover:bg-teal-700'
                   : 'bg-emerald-600 hover:bg-emerald-700'
               }`}
             >

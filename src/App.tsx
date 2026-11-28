@@ -12,6 +12,8 @@ import {
   Database,
   RefreshCw,
   ShieldAlert,
+  Clock,
+  LogOut,
 } from 'lucide-react';
 import {
   INITIAL_PRODUCTS,
@@ -122,6 +124,8 @@ function getExGstSellingPrice(product: Product): number {
 }
 
 const SYNC_CHANNEL_NAME = 'nabkul_pos_sync_channel_v1';
+const IDLE_LOGOUT_MS = 30 * 60 * 1000; // Auto-logout after 30 minutes of user inactivity
+const IDLE_WARNING_MS = 60 * 1000; // Show warning modal during the final 60 seconds
 
 export default function App() {
   // 8-second opening splash screen with society emblem
@@ -160,10 +164,17 @@ export default function App() {
   // Auth state: always require verified active logged-in session (no localStorage auto-login bypass)
   const [currentCashier, setCurrentCashier] = useState<CashierUser | null>(null);
   const [sessionNotice, setSessionNotice] = useState<string | null>(null);
+  const [idleWarningSeconds, setIdleWarningSeconds] = useState<number | null>(null);
   const currentCashierRef = useRef<CashierUser | null>(null);
+  const lastActivityAtRef = useRef<number>(Date.now());
+  const idleWarningOpenRef = useRef<boolean>(false);
+  const isAutoLoggingOutRef = useRef<boolean>(false);
   useEffect(() => {
     currentCashierRef.current = currentCashier;
   }, [currentCashier]);
+  useEffect(() => {
+    idleWarningOpenRef.current = idleWarningSeconds !== null;
+  }, [idleWarningSeconds]);
 
   const [society, setSociety] = useState<SocietyProfile>(SOCIETY_INFO);
   const pendingSaleItemsRef = useRef<Map<string, SaleTransactionItem[]>>(new Map());
@@ -900,6 +911,9 @@ export default function App() {
   };
 
   const handleLoginSuccess = (cashier: CashierUser, counter: string) => {
+    lastActivityAtRef.current = Date.now();
+    isAutoLoggingOutRef.current = false;
+    setIdleWarningSeconds(null);
     setSessionNotice(null);
     setCurrentCashier(cashier);
     setSociety((prev) => ({
@@ -911,7 +925,9 @@ export default function App() {
     setActiveTab(isUserAdmin ? 'admin' : 'pos');
   };
 
-  const handleLogout = async () => {
+  const handleLogout = useCallback(async (reasonOrEvent?: unknown) => {
+    const logoutNotice =
+      typeof reasonOrEvent === 'string' && reasonOrEvent.trim() ? reasonOrEvent.trim() : null;
     try {
       if (getSessionToken()) {
         await authFetch('/api/auth/logout', { method: 'POST' });
@@ -920,10 +936,106 @@ export default function App() {
       // ignore network logout failure
     } finally {
       clearSessionToken();
+      setIdleWarningSeconds(null);
+      setIsScannerOpen(false);
+      setIsWeighingStationOpen(false);
+      setIsPaymentOpen(false);
+      setIsBackupOpen(false);
+      setIsBarcodePrintOpen(false);
+      setIsResetPasswordOpen(false);
+      setCurrentReceiptInvoice(null);
+      setSelectedProductForQr(null);
+      setIsMobileSidebarOpen(false);
       setCurrentCashier(null);
       setActiveTab('pos');
+      if (logoutNotice) {
+        setSessionNotice(logoutNotice);
+      }
     }
-  };
+  }, []);
+
+  // Automatic idle logout after 30 minutes without user clicks, menu navigation, typing, or scrolling
+  useEffect(() => {
+    if (!currentCashier) {
+      setIdleWarningSeconds(null);
+      isAutoLoggingOutRef.current = false;
+      return;
+    }
+
+    lastActivityAtRef.current = Date.now();
+    isAutoLoggingOutRef.current = false;
+    setIdleWarningSeconds(null);
+
+    const recordUserActivity = (event: Event) => {
+      const target = event.target as HTMLElement | null;
+      if (target && typeof target.closest === 'function' && target.closest('[data-idle-warning-modal]')) {
+        return;
+      }
+      lastActivityAtRef.current = Date.now();
+      if (idleWarningOpenRef.current) {
+        setIdleWarningSeconds(null);
+      }
+    };
+
+    const checkIdleTimeout = () => {
+      if (!currentCashierRef.current || isAutoLoggingOutRef.current) return;
+      const elapsed = Date.now() - lastActivityAtRef.current;
+      const remaining = IDLE_LOGOUT_MS - elapsed;
+
+      if (remaining <= 0) {
+        isAutoLoggingOutRef.current = true;
+        handleLogout(
+          'Automatically logged out after 30 minutes of inactivity. Please sign in again.'
+        );
+        return;
+      }
+
+      if (remaining <= IDLE_WARNING_MS) {
+        const secs = Math.max(1, Math.ceil(remaining / 1000));
+        setIdleWarningSeconds((prev) => (prev === secs ? prev : secs));
+      } else if (idleWarningOpenRef.current) {
+        setIdleWarningSeconds(null);
+      }
+    };
+
+    const handleVisibilityOrFocus = () => {
+      if (document.visibilityState === 'visible') {
+        checkIdleTimeout();
+      }
+    };
+
+    const activityEvents: Array<keyof WindowEventMap> = [
+      'pointerdown',
+      'mousedown',
+      'click',
+      'keydown',
+      'touchstart',
+      'wheel',
+    ];
+
+    activityEvents.forEach((evt) => {
+      window.addEventListener(evt, recordUserActivity, { capture: true, passive: true });
+    });
+    document.addEventListener('visibilitychange', handleVisibilityOrFocus);
+    window.addEventListener('focus', handleVisibilityOrFocus);
+
+    const intervalId = window.setInterval(checkIdleTimeout, 1000);
+
+    return () => {
+      activityEvents.forEach((evt) => {
+        window.removeEventListener(evt, recordUserActivity, { capture: true });
+      });
+      document.removeEventListener('visibilitychange', handleVisibilityOrFocus);
+      window.removeEventListener('focus', handleVisibilityOrFocus);
+      window.clearInterval(intervalId);
+    };
+  }, [currentCashier, handleLogout]);
+
+  const handleStaySignedIn = useCallback(() => {
+    lastActivityAtRef.current = Date.now();
+    isAutoLoggingOutRef.current = false;
+    setIdleWarningSeconds(null);
+  }, []);
 
   // All persistence is handled directly via Supabase tables through backend API routes (zero browser localStorage caching)
 
@@ -1594,7 +1706,7 @@ export default function App() {
     supplierId?: string;
     supplierName?: string;
     supplierInvoiceNo?: string;
-    paymentStatus?: 'CREDIT' | 'CASH' | 'BANK_UPI';
+    paymentStatus?: PurchaseTransaction['paymentStatus'];
     commissionType?: PurchaseTransaction['commissionType'];
     commissionPercent?: number;
     commissionAmount?: number;
@@ -1711,7 +1823,7 @@ export default function App() {
       supplierId?: string;
       supplierName?: string;
       supplierInvoiceNo?: string;
-      paymentStatus?: 'CREDIT' | 'CASH' | 'BANK_UPI';
+      paymentStatus?: PurchaseTransaction['paymentStatus'];
       supplierNote?: string;
       commissionType?: PurchaseTransaction['commissionType'];
       commissionPercent?: number;
@@ -2503,6 +2615,8 @@ export default function App() {
             onOpenCloudBackup={isAdmin ? () => setIsBackupOpen(true) : undefined}
             onOpenResetPassword={() => setIsResetPasswordOpen(true)}
             onLogout={handleLogout}
+            lastActivityAtRef={lastActivityAtRef}
+            idleTimeoutMs={IDLE_LOGOUT_MS}
             isMobileOpen={isMobileSidebarOpen}
             onCloseMobile={() => setIsMobileSidebarOpen(false)}
           />
@@ -2743,6 +2857,60 @@ export default function App() {
             reloadStoreData();
           }}
         />
+      )}
+
+      {/* 30-Minute Inactivity Warning Modal (shown only during final 60 seconds of idle time) */}
+      {idleWarningSeconds !== null && (
+        <div
+          data-idle-warning-modal="true"
+          className="fixed inset-0 z-[9995] bg-slate-950/75 backdrop-blur-sm flex items-center justify-center p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="idle-logout-title"
+        >
+          <div className="bg-white rounded-2xl max-w-md w-full shadow-2xl border-2 border-amber-400 overflow-hidden">
+            <div className="px-5 py-4 bg-amber-600 text-white flex items-center gap-3">
+              <div className="w-10 h-10 rounded-xl bg-white/15 flex items-center justify-center shrink-0">
+                <Clock className="w-5 h-5 text-white" />
+              </div>
+              <div>
+                <h3 id="idle-logout-title" className="font-extrabold text-sm">
+                  Session Idle — Auto-Logout Soon
+                </h3>
+                <p className="text-[11px] text-amber-100 mt-0.5">
+                  30-minute inactivity protection
+                </p>
+              </div>
+            </div>
+            <div className="p-5 space-y-4">
+              <p className="text-xs sm:text-sm text-slate-700 leading-relaxed">
+                No clicks or menu activity were detected for almost 30 minutes. You will be
+                automatically logged out in{' '}
+                <span className="font-mono-code font-black text-amber-700 text-sm">
+                  {idleWarningSeconds}s
+                </span>
+                .
+              </p>
+              <div className="flex items-center justify-end gap-2.5 pt-1">
+                <button
+                  type="button"
+                  onClick={() => handleLogout()}
+                  className="px-4 py-2 text-xs font-bold text-slate-600 hover:text-rose-700 hover:bg-rose-50 rounded-xl border border-slate-200 inline-flex items-center gap-1.5 transition-colors cursor-pointer"
+                >
+                  <LogOut className="w-3.5 h-3.5" />
+                  <span>Logout Now</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={handleStaySignedIn}
+                  className="px-5 py-2 text-xs font-extrabold text-white bg-emerald-600 hover:bg-emerald-700 rounded-xl shadow transition-colors cursor-pointer"
+                >
+                  Stay Signed In
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
       )}
     </div>
   );

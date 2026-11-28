@@ -264,6 +264,8 @@ export function exportPurchaseTransactionsToCsv(
         ? 'Cash'
         : tx.paymentStatus === 'BANK_UPI'
         ? 'Bank / NEFT / UPI'
+        : tx.paymentStatus === 'ADVANCE'
+        ? 'Payment from Advance'
         : 'Sundry Creditor (Credit)';
     const commAmt = Number(tx.commissionAmount || 0);
     const commModeLabel =

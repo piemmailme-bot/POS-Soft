@@ -289,7 +289,7 @@ export const SupplierMasterManager: React.FC<SupplierMasterManagerProps> = ({
   };
 
   return (
-    <div className="w-full px-4 sm:px-6 lg:px-8 py-6 space-y-6">
+    <div className="w-full px-2.5 sm:px-4 py-4 space-y-4">
       {/* Toast Notification */}
       {toast && (
         <div
@@ -309,90 +309,90 @@ export const SupplierMasterManager: React.FC<SupplierMasterManagerProps> = ({
       )}
 
       {/* Top KPI Cards */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-4">
-        <div className="bg-white p-4 rounded-2xl border border-slate-200 shadow-sm flex items-center justify-between">
-          <div>
-            <span className="text-[11px] font-bold text-slate-500 uppercase tracking-wider">
+      <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-2.5">
+        <div className="bg-white p-3 rounded-xl border border-slate-200 shadow-sm flex items-center justify-between gap-2">
+          <div className="min-w-0">
+            <span className="text-[10px] font-bold text-slate-500 uppercase tracking-wide block truncate">
               Suppliers Master
             </span>
-            <div className="text-2xl font-extrabold text-slate-900 mt-1 font-mono-code">
+            <div className="text-lg font-extrabold text-slate-900 mt-0.5 font-mono-code tabular-nums">
               {kpis.totalCount}
             </div>
-            <p className="text-[11px] text-slate-500 mt-0.5">
+            <p className="text-[10px] text-slate-500 mt-0.5 truncate">
               <span className="text-emerald-700 font-bold">{kpis.activeCount} Active</span> ·{' '}
               <span className="text-rose-600 font-bold">{kpis.inactiveCount} Inactive</span>
             </p>
           </div>
-          <div className="w-11 h-11 rounded-xl bg-blue-50 border border-blue-100 flex items-center justify-center text-blue-600 shrink-0">
-            <Building2 className="w-5 h-5" />
+          <div className="w-9 h-9 rounded-lg bg-blue-50 border border-blue-100 flex items-center justify-center text-blue-600 shrink-0">
+            <Building2 className="w-4 h-4" />
           </div>
         </div>
 
-        <div className="bg-white p-4 rounded-2xl border border-slate-200 shadow-sm flex items-center justify-between">
-          <div>
-            <span className="text-[11px] font-bold text-slate-500 uppercase tracking-wider">
+        <div className="bg-white p-3 rounded-xl border border-slate-200 shadow-sm flex items-center justify-between gap-2">
+          <div className="min-w-0">
+            <span className="text-[10px] font-bold text-slate-500 uppercase tracking-wide block truncate">
               Total Purchases
             </span>
-            <div className="text-xl font-extrabold text-slate-900 mt-1 font-mono-code">
+            <div className="text-base font-extrabold text-slate-900 mt-0.5 font-mono-code tabular-nums truncate">
               {fmtCurrency(kpis.totalPurchases)}
             </div>
-            <p className="text-[11px] text-slate-400 mt-0.5">
+            <p className="text-[10px] text-slate-400 mt-0.5 truncate">
               {kpis.totalCommission > 0 ? (
                 <span className="text-emerald-700 font-bold">
-                  Comm. Earned: {fmtCurrency(kpis.totalCommission)}
+                  Comm: {fmtCurrency(kpis.totalCommission)}
                 </span>
               ) : (
-                'All supplier bills incl. GST'
+                'All bills incl. GST'
               )}
             </p>
           </div>
-          <div className="w-11 h-11 rounded-xl bg-indigo-50 border border-indigo-100 flex items-center justify-center text-indigo-600 shrink-0">
-            <Receipt className="w-5 h-5" />
+          <div className="w-9 h-9 rounded-lg bg-indigo-50 border border-indigo-100 flex items-center justify-center text-indigo-600 shrink-0">
+            <Receipt className="w-4 h-4" />
           </div>
         </div>
 
-        <div className="bg-white p-4 rounded-2xl border border-slate-200 shadow-sm flex items-center justify-between">
-          <div>
-            <span className="text-[11px] font-bold text-slate-500 uppercase tracking-wider">
+        <div className="bg-white p-3 rounded-xl border border-slate-200 shadow-sm flex items-center justify-between gap-2">
+          <div className="min-w-0">
+            <span className="text-[10px] font-bold text-slate-500 uppercase tracking-wide block truncate">
               Total Payments
             </span>
-            <div className="text-xl font-extrabold text-emerald-700 mt-1 font-mono-code">
+            <div className="text-base font-extrabold text-emerald-700 mt-0.5 font-mono-code tabular-nums truncate">
               {fmtCurrency(kpis.totalPayments)}
             </div>
-            <p className="text-[11px] text-slate-400 mt-0.5">Cash, Bank/UPI &amp; vouchers</p>
+            <p className="text-[10px] text-slate-400 mt-0.5 truncate">Cash, Bank &amp; vouchers</p>
           </div>
-          <div className="w-11 h-11 rounded-xl bg-emerald-50 border border-emerald-100 flex items-center justify-center text-emerald-600 shrink-0">
-            <Banknote className="w-5 h-5" />
+          <div className="w-9 h-9 rounded-lg bg-emerald-50 border border-emerald-100 flex items-center justify-center text-emerald-600 shrink-0">
+            <Banknote className="w-4 h-4" />
           </div>
         </div>
 
-        <div className="bg-white p-4 rounded-2xl border border-amber-200 bg-amber-50/30 shadow-sm flex items-center justify-between">
-          <div>
-            <span className="text-[11px] font-bold text-amber-800 uppercase tracking-wider">
+        <div className="bg-white p-3 rounded-xl border border-amber-200 bg-amber-50/30 shadow-sm flex items-center justify-between gap-2">
+          <div className="min-w-0">
+            <span className="text-[10px] font-bold text-amber-800 uppercase tracking-wide block truncate">
               Outstanding Payable
             </span>
-            <div className="text-xl font-extrabold text-amber-700 mt-1 font-mono-code">
+            <div className="text-base font-extrabold text-amber-700 mt-0.5 font-mono-code tabular-nums truncate">
               {fmtCurrency(kpis.totalOutstanding)}
             </div>
-            <p className="text-[11px] text-amber-700/80 mt-0.5">Sundry Creditors due</p>
+            <p className="text-[10px] text-amber-700/80 mt-0.5 truncate">Sundry Creditors due</p>
           </div>
-          <div className="w-11 h-11 rounded-xl bg-amber-100 border border-amber-200 flex items-center justify-center text-amber-700 shrink-0">
-            <ArrowUpRight className="w-5 h-5" />
+          <div className="w-9 h-9 rounded-lg bg-amber-100 border border-amber-200 flex items-center justify-center text-amber-700 shrink-0">
+            <ArrowUpRight className="w-4 h-4" />
           </div>
         </div>
 
-        <div className="bg-white p-4 rounded-2xl border border-teal-200 bg-teal-50/30 shadow-sm flex items-center justify-between">
-          <div>
-            <span className="text-[11px] font-bold text-teal-800 uppercase tracking-wider">
+        <div className="bg-white p-3 rounded-xl border border-teal-200 bg-teal-50/30 shadow-sm flex items-center justify-between gap-2">
+          <div className="min-w-0">
+            <span className="text-[10px] font-bold text-teal-800 uppercase tracking-wide block truncate">
               Available Advance
             </span>
-            <div className="text-xl font-extrabold text-teal-700 mt-1 font-mono-code">
+            <div className="text-base font-extrabold text-teal-700 mt-0.5 font-mono-code tabular-nums truncate">
               {fmtCurrency(kpis.totalAdvance)}
             </div>
-            <p className="text-[11px] text-teal-700/80 mt-0.5">Prepaid supplier credit</p>
+            <p className="text-[10px] text-teal-700/80 mt-0.5 truncate">Prepaid credit</p>
           </div>
-          <div className="w-11 h-11 rounded-xl bg-teal-100 border border-teal-200 flex items-center justify-center text-teal-700 shrink-0">
-            <ArrowDownLeft className="w-5 h-5" />
+          <div className="w-9 h-9 rounded-lg bg-teal-100 border border-teal-200 flex items-center justify-center text-teal-700 shrink-0">
+            <ArrowDownLeft className="w-4 h-4" />
           </div>
         </div>
       </div>
@@ -489,32 +489,32 @@ export const SupplierMasterManager: React.FC<SupplierMasterManagerProps> = ({
           </div>
         </div>
 
-        {/* Supplier Table */}
-        <div className="overflow-x-auto">
-          <table className="w-full text-left text-xs">
-            <thead className="bg-slate-50 border-b border-slate-200 text-slate-600 font-bold uppercase tracking-wider">
+        {/* Supplier Table — Compact full-window fit without horizontal scroll */}
+        <div className="w-full overflow-x-auto">
+          <table className="w-full text-left text-[11px] border-collapse">
+            <thead className="bg-slate-50 border-b border-slate-200 text-slate-600 font-bold uppercase text-[9.5px] tracking-tight">
               <tr>
-                <th className="py-3 px-4">Supplier ID &amp; Status</th>
-                <th className="py-3 px-4">Company / Supplier &amp; Category</th>
-                <th className="py-3 px-4">Contact &amp; GSTIN / PAN</th>
-                <th className="py-3 px-4 text-right">Total Purchases</th>
-                <th className="py-3 px-4 text-right">Total Payments</th>
-                <th className="py-3 px-4 text-right">Outstanding Payable</th>
-                <th className="py-3 px-4 text-right">Available Advance</th>
-                <th className="py-3 px-4 text-right">Actions</th>
+                <th className="py-2 px-2">ID / Status</th>
+                <th className="py-2 px-2">Company &amp; Category</th>
+                <th className="py-2 px-2">Contact / Tax</th>
+                <th className="py-2 px-2 text-right">Purchases</th>
+                <th className="py-2 px-2 text-right">Payments</th>
+                <th className="py-2 px-2 text-right">Payable</th>
+                <th className="py-2 px-2 text-right">Advance</th>
+                <th className="py-2 px-2 text-right">Actions</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-200">
               {filteredSummaries.length === 0 ? (
                 <tr>
-                  <td colSpan={8} className="py-14 text-center text-slate-400">
-                    <Building2 className="w-10 h-10 mx-auto mb-2 text-slate-300" />
-                    <p className="font-bold text-slate-700 text-sm">
+                  <td colSpan={8} className="py-12 text-center text-slate-400">
+                    <Building2 className="w-9 h-9 mx-auto mb-2 text-slate-300" />
+                    <p className="font-bold text-slate-700 text-xs">
                       {suppliers.length === 0
                         ? 'No suppliers registered yet'
                         : 'No matching suppliers found'}
                     </p>
-                    <p className="text-xs text-slate-400 mt-1">
+                    <p className="text-[11px] text-slate-400 mt-1">
                       {suppliers.length === 0
                         ? 'Click "Add New Supplier / Company" above to register your first vendor.'
                         : 'Try clearing your search or category/status filter.'}
@@ -530,17 +530,17 @@ export const SupplierMasterManager: React.FC<SupplierMasterManagerProps> = ({
                   return (
                     <tr
                       key={sup.id}
-                      className={`hover:bg-slate-50/80 transition-colors ${
+                      className={`hover:bg-slate-50/80 transition-colors align-top ${
                         !active ? 'bg-slate-50/50 opacity-75' : ''
                       }`}
                     >
                       {/* Supplier ID & Status */}
-                      <td className="py-3 px-4 whitespace-nowrap">
-                        <div className="font-mono-code font-extrabold text-blue-700 text-xs">
+                      <td className="py-2 px-2 whitespace-nowrap">
+                        <div className="font-mono-code font-extrabold text-blue-700 text-[11px] leading-tight">
                           {sup.supplierCode || 'SUP-0001'}
                         </div>
                         <span
-                          className={`inline-flex items-center gap-1 mt-1 px-2 py-0.5 rounded-full text-[10px] font-bold ${
+                          className={`inline-flex items-center gap-1 mt-1 px-1.5 py-0.5 rounded-full text-[9px] font-bold leading-none ${
                             active
                               ? 'bg-emerald-100 text-emerald-800'
                               : 'bg-rose-100 text-rose-800'
@@ -556,79 +556,83 @@ export const SupplierMasterManager: React.FC<SupplierMasterManagerProps> = ({
                       </td>
 
                       {/* Company & Category */}
-                      <td className="py-3 px-4">
-                        <div className="font-extrabold text-slate-900 text-sm leading-tight">
+                      <td className="py-2 px-2 max-w-[180px]">
+                        <div className="font-extrabold text-slate-900 text-[11.5px] leading-tight break-words">
                           {sup.name}
                         </div>
-                        <div className="flex flex-wrap items-center gap-1.5 mt-1">
-                          <span className="px-2 py-0.5 rounded bg-slate-100 text-slate-700 border border-slate-200 text-[10px] font-bold">
+                        <div className="flex flex-wrap items-center gap-1 mt-0.5">
+                          <span className="px-1.5 py-0.2 rounded bg-slate-100 text-slate-700 border border-slate-200 text-[9px] font-bold">
                             {sup.supplierCategory || 'Distributor'}
                           </span>
                           {sup.contactPerson && (
-                            <span className="text-[11px] text-slate-500">
-                              Contact: <strong className="text-slate-700">{sup.contactPerson}</strong>
+                            <span className="text-[9.5px] text-slate-600 truncate max-w-[130px]" title={sup.contactPerson}>
+                              {sup.contactPerson}
                             </span>
                           )}
                         </div>
                         {(sup.state || sup.pinCode) && (
-                          <div className="text-[10px] text-slate-400 mt-0.5">
+                          <div className="text-[9px] text-slate-400 mt-0.5 leading-tight truncate">
                             {[sup.state, sup.pinCode].filter(Boolean).join(' - ')}
                           </div>
                         )}
                       </td>
 
-                      {/* Contact & GSTIN */}
-                      <td className="py-3 px-4 whitespace-nowrap">
-                        <div className="font-mono-code font-bold text-slate-800">
+                      {/* Contact & GSTIN / PAN (stacked compactly) */}
+                      <td className="py-2 px-2 max-w-[155px]">
+                        <div className="font-mono-code font-bold text-slate-800 text-[11px] leading-tight">
                           {sup.phone || '—'}
                         </div>
                         {sup.alternatePhone && (
-                          <div className="text-[10px] font-mono-code text-slate-500">
+                          <div className="text-[9px] font-mono-code text-slate-500 leading-tight">
                             Alt: {sup.alternatePhone}
                           </div>
                         )}
-                        <div className="text-[10px] font-mono-code text-slate-500 mt-0.5">
-                          {sup.gstin ? `GSTIN: ${sup.gstin}` : 'Unregistered GST'}
-                          {sup.pan ? ` · PAN: ${sup.pan}` : ''}
+                        <div className="text-[9px] font-mono-code text-slate-500 leading-tight mt-0.5 break-all">
+                          {sup.gstin ? `GST: ${sup.gstin}` : 'Unreg. GST'}
                         </div>
+                        {sup.pan && (
+                          <div className="text-[9px] font-mono-code text-slate-500 leading-tight">
+                            PAN: {sup.pan}
+                          </div>
+                        )}
                       </td>
 
                       {/* Total Purchases */}
-                      <td className="py-3 px-4 text-right whitespace-nowrap">
-                        <div className="font-mono-code font-extrabold text-slate-900">
+                      <td className="py-2 px-2 text-right whitespace-nowrap">
+                        <div className="font-mono-code font-extrabold text-slate-900 text-[11px] tabular-nums leading-tight">
                           {fmtCurrency(row.totalPurchases)}
                         </div>
-                        <div className="text-[10px] text-slate-500">
+                        <div className="text-[9.5px] text-slate-500 leading-tight mt-0.5">
                           {row.purchaseCount} {row.purchaseCount === 1 ? 'bill' : 'bills'}
                         </div>
                         {row.totalCommission > 0 && (
-                          <div className="text-[10px] font-mono-code font-bold text-emerald-700 mt-0.5">
+                          <div className="text-[9px] font-mono-code font-bold text-emerald-700 leading-tight mt-0.5">
                             Comm: {fmtCurrency(row.totalCommission)}
                           </div>
                         )}
                       </td>
 
                       {/* Total Payments */}
-                      <td className="py-3 px-4 text-right whitespace-nowrap">
-                        <div className="font-mono-code font-extrabold text-emerald-700">
+                      <td className="py-2 px-2 text-right whitespace-nowrap">
+                        <div className="font-mono-code font-extrabold text-emerald-700 text-[11px] tabular-nums leading-tight">
                           {fmtCurrency(row.totalPayments)}
                         </div>
-                        <div className="text-[10px] text-slate-500">
-                          {row.paymentCount} voucher{row.paymentCount === 1 ? '' : 's'}
+                        <div className="text-[9.5px] text-slate-500 leading-tight mt-0.5">
+                          {row.paymentCount} vch
                         </div>
                       </td>
 
                       {/* Outstanding Payable */}
-                      <td className="py-3 px-4 text-right whitespace-nowrap">
+                      <td className="py-2 px-2 text-right whitespace-nowrap">
                         <div
-                          className={`font-mono-code font-extrabold ${
+                          className={`font-mono-code font-extrabold text-[11px] tabular-nums leading-tight ${
                             row.outstandingBalance > 0 ? 'text-amber-700' : 'text-slate-400'
                           }`}
                         >
                           {fmtCurrency(row.outstandingBalance)}
                         </div>
                         {row.openingBalance > 0 && (
-                          <div className="text-[10px] text-slate-400">
+                          <div className="text-[9px] text-slate-400 leading-tight mt-0.5">
                             Op: {fmtCurrency(row.openingBalance)} (
                             {row.openingBalanceType === 'ADVANCE' ? 'Adv' : 'Pay'})
                           </div>
@@ -636,41 +640,41 @@ export const SupplierMasterManager: React.FC<SupplierMasterManagerProps> = ({
                       </td>
 
                       {/* Available Advance */}
-                      <td className="py-3 px-4 text-right whitespace-nowrap">
+                      <td className="py-2 px-2 text-right whitespace-nowrap">
                         <div
-                          className={`font-mono-code font-extrabold ${
+                          className={`font-mono-code font-extrabold text-[11px] tabular-nums leading-tight ${
                             row.availableAdvance > 0 ? 'text-teal-700' : 'text-slate-400'
                           }`}
                         >
                           {fmtCurrency(row.availableAdvance)}
                         </div>
                         {row.availableAdvance > 0 && (
-                          <span className="text-[9.5px] font-bold text-teal-700 bg-teal-50 px-1.5 py-0.2 rounded border border-teal-200">
-                            Advance Ready
+                          <span className="inline-block mt-0.5 text-[8.5px] font-bold text-teal-700 bg-teal-50 px-1 py-0.2 rounded border border-teal-200 leading-tight">
+                            Adv Ready
                           </span>
                         )}
                       </td>
 
                       {/* Actions */}
-                      <td className="py-3 px-4 text-right whitespace-nowrap">
-                        <div className="inline-flex items-center gap-1">
+                      <td className="py-2 px-2 text-right whitespace-nowrap">
+                        <div className="inline-flex items-center gap-0.5">
                           <button
                             type="button"
                             onClick={() => handleOpenLedger(row, false)}
-                            className="px-2.5 py-1.5 rounded-lg bg-blue-50 hover:bg-blue-100 text-blue-700 font-bold text-[11px] flex items-center gap-1 transition-colors cursor-pointer"
+                            className="px-1.5 py-1 rounded-md bg-blue-50 hover:bg-blue-100 text-blue-700 font-bold text-[10px] inline-flex items-center gap-0.5 transition-colors cursor-pointer"
                             title="View full profile, purchase & payment history"
                           >
-                            <Eye className="w-3.5 h-3.5" />
+                            <Eye className="w-3 h-3" />
                             <span>Ledger</span>
                           </button>
 
                           <button
                             type="button"
                             onClick={() => handleOpenLedger(row, true)}
-                            className="p-1.5 rounded-lg bg-emerald-50 hover:bg-emerald-100 text-emerald-700 transition-colors cursor-pointer"
+                            className="p-1 rounded-md bg-emerald-50 hover:bg-emerald-100 text-emerald-700 transition-colors cursor-pointer"
                             title="Record Payment / Advance to Supplier"
                           >
-                            <Wallet className="w-3.5 h-3.5" />
+                            <Wallet className="w-3 h-3" />
                           </button>
 
                           <button
@@ -679,16 +683,16 @@ export const SupplierMasterManager: React.FC<SupplierMasterManagerProps> = ({
                               setEditingSupplier(sup);
                               setIsFormOpen(true);
                             }}
-                            className="p-1.5 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 transition-colors cursor-pointer"
+                            className="p-1 rounded-md bg-slate-100 hover:bg-slate-200 text-slate-700 transition-colors cursor-pointer"
                             title="Edit Supplier Details"
                           >
-                            <Edit2 className="w-3.5 h-3.5" />
+                            <Edit2 className="w-3 h-3" />
                           </button>
 
                           <button
                             type="button"
                             onClick={() => handleToggleActive(row)}
-                            className={`p-1.5 rounded-lg transition-colors cursor-pointer ${
+                            className={`p-1 rounded-md transition-colors cursor-pointer ${
                               active
                                 ? 'bg-amber-50 hover:bg-amber-100 text-amber-700'
                                 : 'bg-emerald-50 hover:bg-emerald-100 text-emerald-700'
@@ -699,7 +703,7 @@ export const SupplierMasterManager: React.FC<SupplierMasterManagerProps> = ({
                                 : 'Reactivate Supplier'
                             }
                           >
-                            <Power className="w-3.5 h-3.5" />
+                            <Power className="w-3 h-3" />
                           </button>
 
                           {isAdmin && (
@@ -707,7 +711,7 @@ export const SupplierMasterManager: React.FC<SupplierMasterManagerProps> = ({
                               type="button"
                               disabled={hasTx}
                               onClick={() => setDeleteTarget(row)}
-                              className={`p-1.5 rounded-lg transition-colors ${
+                              className={`p-1 rounded-md transition-colors ${
                                 hasTx
                                   ? 'bg-slate-100 text-slate-300 cursor-not-allowed'
                                   : 'bg-rose-50 hover:bg-rose-100 text-rose-600 cursor-pointer'
@@ -719,9 +723,9 @@ export const SupplierMasterManager: React.FC<SupplierMasterManagerProps> = ({
                               }
                             >
                               {hasTx ? (
-                                <Lock className="w-3.5 h-3.5" />
+                                <Lock className="w-3 h-3" />
                               ) : (
-                                <Trash2 className="w-3.5 h-3.5" />
+                                <Trash2 className="w-3 h-3" />
                               )}
                             </button>
                           )}

@@ -276,6 +276,7 @@ export type PurchaseEntryType = 'NEW_PRODUCT' | 'FILL_EXISTING' | 'QUICK_RESTOCK
 
 export type PurchaseCommissionType = 'NONE' | 'PERCENT' | 'FIXED';
 export type PurchaseCommissionMode = 'DEDUCT_BILL' | 'SEPARATE_BANK' | 'SEPARATE_CASH';
+export type PurchasePaymentStatus = 'CREDIT' | 'CASH' | 'BANK_UPI' | 'ADVANCE';
 
 export interface PurchaseTransaction {
   id: string;
@@ -307,7 +308,7 @@ export interface PurchaseTransaction {
   supplierId?: string;
   supplierName?: string;
   supplierInvoiceNo?: string;
-  paymentStatus?: 'CREDIT' | 'CASH' | 'BANK_UPI';
+  paymentStatus?: PurchasePaymentStatus;
   supplierNote?: string;
   batchNo?: string;
   expiryDate?: string;

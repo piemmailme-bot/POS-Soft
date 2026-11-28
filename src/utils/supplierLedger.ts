@@ -320,6 +320,8 @@ export function computeSupplierLedger(
         ? 'Paid Cash'
         : tx.paymentStatus === 'BANK_UPI'
         ? 'Paid Bank/UPI'
+        : tx.paymentStatus === 'ADVANCE'
+        ? 'Paid from Advance'
         : 'On Credit';
 
     const commTag =

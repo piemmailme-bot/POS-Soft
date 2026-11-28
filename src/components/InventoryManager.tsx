@@ -298,6 +298,8 @@ export const InventoryManager: React.FC<InventoryManagerProps> = ({
           ? 'Paid Cash'
           : purchaseMeta?.paymentStatus === 'BANK_UPI'
           ? 'Paid Bank/UPI'
+          : purchaseMeta?.paymentStatus === 'ADVANCE'
+          ? 'Paid from Advance'
           : 'On Credit (Sundry Creditors)';
       showToast(
         `Added "${productData.name}" (${productData.stock} ${productData.unit}) · Purchase saved (${modeLabel}).`
@@ -1038,12 +1040,16 @@ export const InventoryManager: React.FC<InventoryManagerProps> = ({
                                 ? 'bg-emerald-100 text-emerald-800 border-emerald-200'
                                 : payStatus === 'BANK_UPI'
                                 ? 'bg-sky-100 text-sky-800 border-sky-200'
+                                : payStatus === 'ADVANCE'
+                                ? 'bg-teal-100 text-teal-900 border-teal-300'
                                 : 'bg-amber-100 text-amber-900 border-amber-300';
                             const payLabel =
                               payStatus === 'CASH'
                                 ? 'PAID · CASH'
                                 : payStatus === 'BANK_UPI'
                                 ? 'PAID · BANK/UPI'
+                                : payStatus === 'ADVANCE'
+                                ? 'PAID · FROM ADVANCE'
                                 : 'ON CREDIT (DUE)';
                             const resolvedSupplier =
                               tx.supplierName ||
@@ -1194,6 +1200,9 @@ export const InventoryManager: React.FC<InventoryManagerProps> = ({
         existingProducts={products}
         categories={allActiveCategories}
         suppliers={suppliers}
+        purchaseTransactions={purchaseTransactions}
+        accountVouchers={accountVouchers}
+        returnNotes={returnNotes}
         onSaveSupplier={onSaveSupplier}
         onSaveProduct={handleSaveProduct}
         onFillExistingProduct={(prod, qty, opts) => {

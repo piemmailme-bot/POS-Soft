@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import {
   PackageCheck,
   FileSpreadsheet,
@@ -21,6 +21,7 @@ import {
   Layers,
   Building2,
   Truck,
+  Clock,
 } from 'lucide-react';
 import { SocietyProfile, CashierUser, AdminStoreSettings } from '../types';
 import { getTransactionMode } from '../utils/transactionControl';
@@ -50,9 +51,67 @@ interface RightSidebarProps {
   onOpenCloudBackup?: () => void;
   onOpenResetPassword?: () => void;
   onLogout: () => void;
+  lastActivityAtRef?: React.RefObject<number>;
+  idleTimeoutMs?: number;
   isMobileOpen: boolean;
   onCloseMobile: () => void;
 }
+
+const IdleCountdownBadge: React.FC<{
+  lastActivityAtRef?: React.RefObject<number>;
+  idleTimeoutMs: number;
+  collapsed: boolean;
+}> = ({ lastActivityAtRef, idleTimeoutMs, collapsed }) => {
+  const computeRemainingSec = () => {
+    const last = lastActivityAtRef?.current ?? Date.now();
+    const remMs = Math.max(0, idleTimeoutMs - (Date.now() - last));
+    return Math.ceil(remMs / 1000);
+  };
+
+  const [remainingSec, setRemainingSec] = useState<number>(computeRemainingSec);
+
+  useEffect(() => {
+    const sync = () => {
+      const next = computeRemainingSec();
+      setRemainingSec((prev) => (prev === next ? prev : next));
+    };
+    sync();
+    const timer = window.setInterval(sync, 500);
+    return () => window.clearInterval(timer);
+  }, [lastActivityAtRef, idleTimeoutMs]);
+
+  const mins = Math.floor(remainingSec / 60);
+  const secs = remainingSec % 60;
+  const formatted = `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
+
+  const toneClass =
+    remainingSec <= 60
+      ? 'bg-rose-950/75 border-rose-500/60 text-rose-300 animate-pulse'
+      : remainingSec <= 300
+      ? 'bg-amber-950/60 border-amber-500/45 text-amber-300'
+      : 'bg-slate-900 border-slate-700/80 text-emerald-300';
+
+  if (collapsed) {
+    return (
+      <div
+        className={`w-full py-1 px-0.5 rounded-md border text-center font-mono-code tabular-nums text-[9.5px] font-bold leading-none ${toneClass}`}
+        title={`Auto-logout idle countdown: ${formatted} remaining (resets on click, menu, or key activity)`}
+      >
+        {formatted}
+      </div>
+    );
+  }
+
+  return (
+    <div
+      className={`shrink-0 flex items-center gap-1 px-2 py-2 rounded-lg border font-mono-code tabular-nums text-[11px] font-extrabold leading-none ${toneClass}`}
+      title={`Auto-logout idle countdown: ${formatted} remaining (resets to 30:00 on any click, menu, or key activity)`}
+    >
+      <Clock className="w-3 h-3 shrink-0 opacity-85" />
+      <span>{formatted}</span>
+    </div>
+  );
+};
 
 export const RightSidebar: React.FC<RightSidebarProps> = ({
   activeTab,
@@ -66,6 +125,8 @@ export const RightSidebar: React.FC<RightSidebarProps> = ({
   onOpenCloudBackup,
   onOpenResetPassword,
   onLogout,
+  lastActivityAtRef,
+  idleTimeoutMs = 30 * 60 * 1000,
   isMobileOpen,
   onCloseMobile,
 }) => {
@@ -590,19 +651,26 @@ export const RightSidebar: React.FC<RightSidebarProps> = ({
           </div>
         </div>
 
-        {/* Sticky Bottom Session / Logout Bar */}
+        {/* Sticky Bottom Session / Logout Bar with Live Idle Countdown */}
         <div className="p-2 border-t border-slate-800/80 bg-slate-950/90">
-          <button
-            type="button"
-            onClick={() => handleAction(onLogout)}
-            title="Lock Register & Log Out"
-            className={`w-full flex items-center ${
-              collapsed ? 'justify-center p-1.5' : 'justify-center gap-1.5 px-2.5 py-2'
-            } rounded-lg bg-rose-950/40 hover:bg-rose-600 text-rose-300 hover:text-white text-xs font-bold border border-rose-500/30 hover:border-rose-400 transition-all duration-150 cursor-pointer`}
-          >
-            <LogOut className="w-3.5 h-3.5 shrink-0" />
-            {!collapsed && <span>Lock / Log Out</span>}
-          </button>
+          <div className={collapsed ? 'flex flex-col items-center gap-1.5' : 'flex items-center gap-1.5'}>
+            <button
+              type="button"
+              onClick={() => handleAction(onLogout)}
+              title="Lock Register & Log Out"
+              className={`${
+                collapsed ? 'w-full justify-center p-1.5' : 'flex-1 justify-center gap-1.5 px-2 py-2 min-w-0'
+              } flex items-center rounded-lg bg-rose-950/40 hover:bg-rose-600 text-rose-300 hover:text-white text-xs font-bold border border-rose-500/30 hover:border-rose-400 transition-all duration-150 cursor-pointer`}
+            >
+              <LogOut className="w-3.5 h-3.5 shrink-0" />
+              {!collapsed && <span className="truncate">Log Out</span>}
+            </button>
+            <IdleCountdownBadge
+              lastActivityAtRef={lastActivityAtRef}
+              idleTimeoutMs={idleTimeoutMs}
+              collapsed={collapsed}
+            />
+          </div>
         </div>
       </div>
     );
