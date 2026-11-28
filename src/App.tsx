@@ -61,6 +61,7 @@ import { ReceiptModal } from './components/ReceiptModal';
 import { ProductQrModal } from './components/ProductQrModal';
 import { BarcodePrintModal } from './components/BarcodePrintModal';
 import { CashierLogin } from './components/CashierLogin';
+import { signOutSupabaseAuth } from './utils/supabaseAuth';
 import { AdminControlPanel } from './components/AdminControlPanel';
 import { LooseWeighingModal } from './components/LooseWeighingModal';
 import { BackupModal } from './components/BackupModal';
@@ -959,6 +960,7 @@ export default function App() {
       // ignore network logout failure
     } finally {
       clearSessionToken();
+      void signOutSupabaseAuth();
       setIdleWarningSeconds(null);
       setIsScannerOpen(false);
       setIsWeighingStationOpen(false);

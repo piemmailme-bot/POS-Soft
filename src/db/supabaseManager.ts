@@ -180,6 +180,228 @@ export const supabaseStatus = {
   message: 'Supabase initialization pending...',
 };
 
+function isServiceRoleJwt(key: string): boolean {
+  const parts = key.split('.');
+  if (parts.length !== 3) return false;
+  try {
+    const payload = JSON.parse(Buffer.from(parts[1], 'base64url').toString('utf8'));
+    return String(payload?.role || '').toLowerCase() === 'service_role';
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Returns ONLY the public Supabase URL and public Anon key for browser-side
+ * Supabase Google OAuth. Strictly refuses to expose any service_role key.
+ */
+export function getPublicSupabaseAuthConfig(): {
+  configured: boolean;
+  url: string;
+  anonKey: string;
+  callbackUrl: string;
+} {
+  const url = String(
+    process.env.VITE_SUPABASE_URL || process.env.SUPABASE_URL || activeUrl || ''
+  )
+    .trim()
+    .replace(/\/$/, '');
+  const candidates = [
+    process.env.VITE_SUPABASE_ANON_KEY,
+    process.env.SUPABASE_ANON_KEY,
+  ];
+  let anonKey = '';
+  for (const candidate of candidates) {
+    const cleaned = String(candidate || '').trim();
+    if (cleaned && !isServiceRoleJwt(cleaned)) {
+      anonKey = cleaned;
+      break;
+    }
+  }
+  return {
+    configured: Boolean(url && anonKey),
+    url,
+    anonKey,
+    callbackUrl: url ? `${url}/auth/v1/callback` : '',
+  };
+}
+
+export async function getPublicSupabaseAuthStatus(): Promise<{
+  configured: boolean;
+  url: string;
+  anonKey: string;
+  callbackUrl: string;
+  googleEnabled: boolean | null;
+}> {
+  const base = getPublicSupabaseAuthConfig();
+  if (!base.configured) {
+    return { ...base, googleEnabled: null };
+  }
+
+  let googleEnabled: boolean | null = null;
+  try {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 3500);
+    const res = await fetch(`${base.url}/auth/v1/settings`, {
+      method: 'GET',
+      headers: {
+        apikey: base.anonKey,
+        Accept: 'application/json',
+      },
+      signal: controller.signal,
+    }).finally(() => clearTimeout(timer));
+
+    if (res.ok) {
+      const settings: any = await res.json();
+      if (typeof settings?.external?.google === 'boolean') {
+        googleEnabled = settings.external.google;
+      }
+    }
+  } catch {
+    // Keep googleEnabled null on transient network issue so OAuth still proceeds
+  }
+
+  return {
+    ...base,
+    googleEnabled,
+  };
+}
+
+export interface VerifiedSupabaseGoogleIdentity {
+  valid: true;
+  uid: string;
+  email: string;
+  name?: string;
+  picture?: string;
+}
+
+export interface FailedSupabaseGoogleIdentity {
+  valid: false;
+  statusCode: number;
+  reason: string;
+}
+
+/**
+ * Server-side verification of a Supabase Auth access token issued via Google OAuth.
+ * Queries Supabase Auth directly so forged, expired, revoked, or non-Google tokens
+ * are always rejected.
+ */
+export async function verifySupabaseGoogleAccessToken(
+  accessToken?: string | null
+): Promise<VerifiedSupabaseGoogleIdentity | FailedSupabaseGoogleIdentity> {
+  const rawToken = String(accessToken || '').trim();
+  if (!rawToken) {
+    return {
+      valid: false,
+      statusCode: 401,
+      reason: 'Google Sign-In verification is required before logging in.',
+    };
+  }
+
+  const url = String(
+    activeUrl || process.env.SUPABASE_URL || process.env.VITE_SUPABASE_URL || ''
+  ).trim();
+  const apiKey = String(
+    activeKey ||
+      process.env.SUPABASE_SERVICE_ROLE_KEY ||
+      process.env.SUPABASE_ANON_KEY ||
+      process.env.VITE_SUPABASE_ANON_KEY ||
+      ''
+  ).trim();
+
+  if (!url || !apiKey) {
+    return {
+      valid: false,
+      statusCode: 503,
+      reason: 'Supabase authentication is not configured on the server.',
+    };
+  }
+
+  try {
+    const authEndpoint = `${url.replace(/\/$/, '')}/auth/v1/user`;
+    const response = await fetch(authEndpoint, {
+      method: 'GET',
+      headers: {
+        apikey: apiKey,
+        Authorization: `Bearer ${rawToken}`,
+        Accept: 'application/json',
+      },
+    });
+
+    if (!response.ok) {
+      return {
+        valid: false,
+        statusCode: 401,
+        reason: 'Your Google Sign-In session is invalid or expired. Please click Continue with Google again.',
+      };
+    }
+
+    const user: any = await response.json();
+    const uid = String(user?.id || '').trim();
+    const email = normalizeEmailAddress(user?.email);
+    const isConfirmed = Boolean(user?.email_confirmed_at || user?.confirmed_at);
+
+    const providers: string[] = [];
+    if (typeof user?.app_metadata?.provider === 'string') {
+      providers.push(user.app_metadata.provider.toLowerCase());
+    }
+    if (Array.isArray(user?.app_metadata?.providers)) {
+      for (const p of user.app_metadata.providers) {
+        if (typeof p === 'string') providers.push(p.toLowerCase());
+      }
+    }
+    if (Array.isArray(user?.identities)) {
+      for (const identity of user.identities) {
+        if (typeof identity?.provider === 'string') {
+          providers.push(identity.provider.toLowerCase());
+        }
+      }
+    }
+
+    if (!providers.includes('google')) {
+      return {
+        valid: false,
+        statusCode: 403,
+        reason: 'Only Google Sign-In accounts are permitted.',
+      };
+    }
+
+    if (!uid || !email || !isValidEmailFormat(email) || !isConfirmed) {
+      return {
+        valid: false,
+        statusCode: 403,
+        reason: 'Your Google account must have a verified email address.',
+      };
+    }
+
+    const meta = user?.user_metadata || {};
+    return {
+      valid: true,
+      uid,
+      email,
+      name:
+        typeof meta.full_name === 'string'
+          ? meta.full_name
+          : typeof meta.name === 'string'
+          ? meta.name
+          : undefined,
+      picture:
+        typeof meta.avatar_url === 'string'
+          ? meta.avatar_url
+          : typeof meta.picture === 'string'
+          ? meta.picture
+          : undefined,
+    };
+  } catch (err: any) {
+    console.error('[SupabaseAuth] verifySupabaseGoogleAccessToken error:', err?.message || err);
+    return {
+      valid: false,
+      statusCode: 503,
+      reason: 'Could not reach Supabase Auth to verify your Google account. Please try again.',
+    };
+  }
+}
+
 // Direct Supabase state mirror (no temporary or local files written to disk)
 const memoryStore = {
   products: [] as Product[],

@@ -64,7 +64,12 @@ export async function fetchWithWakeupRetry(
   maxRetries = 2
 ): Promise<Response> {
   const method = String(options?.method || 'GET').toUpperCase();
-  const canRetryOnNetworkError = method === 'GET' || method === 'HEAD' || input.toString().includes('/api/auth/login');
+  const urlStr = input.toString();
+  const canRetryOnNetworkError =
+    method === 'GET' ||
+    method === 'HEAD' ||
+    urlStr.includes('/api/auth/login') ||
+    urlStr.includes('/api/auth/verify-google');
   let lastError: unknown;
 
   for (let attempt = 0; attempt <= maxRetries; attempt++) {

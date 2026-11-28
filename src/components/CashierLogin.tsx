@@ -11,13 +11,52 @@ import {
   AlertCircle,
   ShieldAlert,
   BookOpen,
-  Mail,
   PhoneCall,
+  CheckCircle2,
+  RefreshCw,
+  Copy,
+  Check,
+  ExternalLink,
 } from 'lucide-react';
 import { CashierUser, SocietyProfile, AdminStoreSettings } from '../types';
 import { getTransactionMode } from '../utils/transactionControl';
 import { ResetPasswordModal } from './ResetPasswordModal';
 import { setSessionToken, fetchWithWakeupRetry } from '../utils/api';
+import {
+  SUPABASE_AUTH_STORAGE_KEY,
+  getSupabaseAuthClient,
+  getActiveSupabaseSession,
+  startSupabaseGoogleSignIn,
+  signOutSupabaseAuth,
+} from '../utils/supabaseAuth';
+import type { Session as SupabaseSession } from '@supabase/supabase-js';
+
+interface VerifiedGoogleAccount {
+  email: string;
+  name?: string;
+  picture?: string;
+}
+
+const GoogleLogoIcon: React.FC<{ className?: string }> = ({ className = 'w-4 h-4' }) => (
+  <svg className={className} viewBox="0 0 24 24" aria-hidden="true">
+    <path
+      fill="#4285F4"
+      d="M23.49 12.27c0-.79-.07-1.54-.2-2.27H12v4.3h6.44a5.51 5.51 0 0 1-2.39 3.62v3h3.87c2.26-2.08 3.57-5.15 3.57-8.65z"
+    />
+    <path
+      fill="#34A853"
+      d="M12 24c3.24 0 5.95-1.07 7.93-2.91l-3.87-3c-1.07.72-2.45 1.15-4.06 1.15-3.12 0-5.77-2.11-6.72-4.95H1.28v3.1A12 12 0 0 0 12 24z"
+    />
+    <path
+      fill="#FBBC05"
+      d="M5.28 14.29A7.22 7.22 0 0 1 4.9 12c0-.8.14-1.57.38-2.29V6.61H1.28A12 12 0 0 0 0 12c0 1.94.46 3.77 1.28 5.39l4-3.1z"
+    />
+    <path
+      fill="#EA4335"
+      d="M12 4.75c1.76 0 3.34.61 4.58 1.8l3.44-3.44C17.95 1.19 15.24 0 12 0A12 12 0 0 0 1.28 6.61l4 3.1c.95-2.84 3.6-4.96 6.72-4.96z"
+    />
+  </svg>
+);
 
 interface CashierLoginProps {
   cashiers: CashierUser[];
@@ -105,9 +144,9 @@ export const CashierLogin: React.FC<CashierLoginProps> = ({
 
   const [rememberLogin, setRememberLogin] = useState<boolean>(savedAutofill.remember !== false);
   const [loginMode, setLoginMode] = useState<'cashier' | 'admin'>(initialMode);
-  const [email, setEmail] = useState(
-    savedAutofill.email || initialModeSlot?.email || ''
-  );
+  const [verifiedGoogle, setVerifiedGoogle] = useState<VerifiedGoogleAccount | null>(null);
+  const [isGoogleChecking, setIsGoogleChecking] = useState<boolean>(false);
+  const [rejectedEmail, setRejectedEmail] = useState<string | null>(null);
   const [loginId, setLoginId] = useState(savedAutofill.loginId || initialModeSlot?.loginId || '');
   const [password, setPassword] = useState(savedAutofill.password || initialModeSlot?.password || '');
   const [selectedCounter, setSelectedCounter] = useState(
@@ -116,13 +155,239 @@ export const CashierLogin: React.FC<CashierLoginProps> = ({
   const [showPassword, setShowPassword] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(sessionNotice || null);
   const [isUnauthorizedEmail, setIsUnauthorizedEmail] = useState<boolean>(false);
+  const [supabaseSetupHint, setSupabaseSetupHint] = useState<{
+    callbackUrl: string;
+    projectRef: string | null;
+  } | null>(null);
+  const [copiedField, setCopiedField] = useState<string | null>(null);
   const [isLoading, setIsLoading] = useState(false);
   const [isResetModalOpen, setIsResetModalOpen] = useState(false);
   const [logoFailed, setLogoFailed] = useState(false);
 
+  const verifySupabaseSessionWithServer = React.useCallback(
+    async (session: SupabaseSession, showUnauthorizedBanner: boolean) => {
+      if (!session?.access_token) return false;
+      setIsGoogleChecking(true);
+      try {
+        const res = await fetchWithWakeupRetry(
+          '/api/auth/verify-google',
+          {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ supabaseAccessToken: session.access_token }),
+          },
+          2
+        );
+        const data = await res.json();
+        if (res.ok && data.authorized && data.email) {
+          const meta = (session.user?.user_metadata || {}) as Record<string, any>;
+          setVerifiedGoogle({
+            email: data.email,
+            name: data.name || meta.full_name || meta.name || undefined,
+            picture: data.picture || meta.avatar_url || meta.picture || undefined,
+          });
+          setRejectedEmail(null);
+          setIsUnauthorizedEmail(false);
+          setErrorMessage(null);
+          return true;
+        }
+
+        // Unauthorized or invalid Google account — clear Supabase auth session immediately
+        await signOutSupabaseAuth();
+        setVerifiedGoogle(null);
+
+        if (res.status === 403 && data.unauthorizedEmail) {
+          if (showUnauthorizedBanner) {
+            setRejectedEmail(data.email || session.user?.email || null);
+            setIsUnauthorizedEmail(true);
+            setErrorMessage(data.message || UNAUTHORIZED_ACCESS_MESSAGE);
+          }
+        } else if (showUnauthorizedBanner) {
+          setIsUnauthorizedEmail(false);
+          setErrorMessage(data.message || 'Google account verification failed. Please try again.');
+        }
+        return false;
+      } catch {
+        if (showUnauthorizedBanner) {
+          setErrorMessage('Could not reach server to verify Google Sign-In. Please retry.');
+        }
+        return false;
+      } finally {
+        setIsGoogleChecking(false);
+      }
+    },
+    []
+  );
+
+  // Sync Supabase Google OAuth session on load, redirect callback (?code=...), or tab focus
+  useEffect(() => {
+    let active = true;
+    let unsubscribe: (() => void) | null = null;
+
+    const cleanOAuthParamsFromUrl = () => {
+      if (typeof window === 'undefined') return;
+      const url = new URL(window.location.href);
+      const hasOAuthQuery =
+        url.searchParams.has('code') ||
+        url.searchParams.has('error') ||
+        url.searchParams.has('error_code') ||
+        url.searchParams.has('error_description');
+      const hasOAuthHash =
+        window.location.hash.includes('access_token=') ||
+        window.location.hash.includes('error_description=');
+      if (hasOAuthQuery || hasOAuthHash) {
+        window.history.replaceState({}, document.title, window.location.pathname);
+      }
+    };
+
+    const checkUrlOAuthError = (): boolean => {
+      if (typeof window === 'undefined') return false;
+      const params = new URLSearchParams(window.location.search);
+      const hashParams = new URLSearchParams(window.location.hash.replace(/^#/, ''));
+      const errDesc =
+        params.get('error_description') ||
+        hashParams.get('error_description') ||
+        params.get('error') ||
+        hashParams.get('error');
+      if (!errDesc) return false;
+
+      const readable = decodeURIComponent(errDesc.replace(/\+/g, ' '));
+      if (/provider is not enabled|unsupported provider/i.test(readable)) {
+        setErrorMessage(
+          'Google Sign-In is not enabled in Supabase yet. Enable Google under Supabase Dashboard → Authentication → Providers → Google.'
+        );
+      } else if (!/access_denied/i.test(readable)) {
+        setErrorMessage(readable);
+      }
+      cleanOAuthParamsFromUrl();
+      return true;
+    };
+
+    const isOAuthCallbackLanding =
+      typeof window !== 'undefined' &&
+      (window.location.search.includes('code=') ||
+        window.location.hash.includes('access_token='));
+
+    const init = async () => {
+      if (checkUrlOAuthError()) return;
+
+      const client = await getSupabaseAuthClient();
+      if (!active || !client) return;
+
+      const {
+        data: { subscription },
+      } = client.auth.onAuthStateChange((event, session) => {
+        if (!active) return;
+        if (event === 'SIGNED_OUT' || !session) {
+          setVerifiedGoogle(null);
+          return;
+        }
+        if (event === 'SIGNED_IN' || event === 'TOKEN_REFRESHED' || event === 'INITIAL_SESSION') {
+          cleanOAuthParamsFromUrl();
+          void verifySupabaseSessionWithServer(
+            session,
+            event === 'SIGNED_IN' || isOAuthCallbackLanding
+          );
+        }
+      });
+      unsubscribe = () => subscription.unsubscribe();
+
+      const existingSession = await getActiveSupabaseSession();
+      if (active && existingSession) {
+        cleanOAuthParamsFromUrl();
+        void verifySupabaseSessionWithServer(existingSession, isOAuthCallbackLanding);
+      }
+    };
+
+    void init();
+
+    const handleTabReturn = () => {
+      if (document.visibilityState === 'visible') {
+        void getActiveSupabaseSession().then((session) => {
+          if (active && session) {
+            void verifySupabaseSessionWithServer(session, true);
+          }
+        });
+      }
+    };
+    const handleStorageSync = (evt: StorageEvent) => {
+      if (evt.key === SUPABASE_AUTH_STORAGE_KEY) {
+        void getActiveSupabaseSession().then((session) => {
+          if (active && session) {
+            void verifySupabaseSessionWithServer(session, true);
+          }
+        });
+      }
+    };
+    window.addEventListener('focus', handleTabReturn);
+    window.addEventListener('storage', handleStorageSync);
+    document.addEventListener('visibilitychange', handleTabReturn);
+
+    return () => {
+      active = false;
+      unsubscribe?.();
+      window.removeEventListener('focus', handleTabReturn);
+      window.removeEventListener('storage', handleStorageSync);
+      document.removeEventListener('visibilitychange', handleTabReturn);
+    };
+  }, [verifySupabaseSessionWithServer]);
+
+  const handleCopyValue = async (key: string, value: string) => {
+    try {
+      await navigator.clipboard.writeText(value);
+      setCopiedField(key);
+      setTimeout(() => setCopiedField((prev) => (prev === key ? null : prev)), 1800);
+    } catch {
+      // ignore clipboard errors
+    }
+  };
+
+  const handleGoogleSignIn = async () => {
+    setErrorMessage(null);
+    setIsUnauthorizedEmail(false);
+    setRejectedEmail(null);
+    setSupabaseSetupHint(null);
+    setIsGoogleChecking(true);
+
+    try {
+      const result = await startSupabaseGoogleSignIn();
+      if (!result.ok) {
+        if (result.providerNotEnabled) {
+          setSupabaseSetupHint({
+            callbackUrl: result.callbackUrl || '',
+            projectRef: result.projectRef ?? null,
+          });
+          setErrorMessage(null);
+        } else {
+          setErrorMessage(result.error || 'Google Sign-In failed. Please try again.');
+        }
+        setIsGoogleChecking(false);
+        return;
+      }
+
+      if (result.openedExternalTab) {
+        setIsGoogleChecking(false);
+        setErrorMessage(
+          'Google Sign-In opened in a new browser tab. Complete sign-in there and return here.'
+        );
+      }
+    } catch (err: any) {
+      setErrorMessage(err?.message || 'Google Sign-In failed. Please try again.');
+      setIsGoogleChecking(false);
+    }
+  };
+
+  const handleSwitchGoogleAccount = async () => {
+    await signOutSupabaseAuth();
+    setVerifiedGoogle(null);
+    setRejectedEmail(null);
+    setIsUnauthorizedEmail(false);
+    setSupabaseSetupHint(null);
+    setErrorMessage(null);
+  };
+
   const persistAutofill = (
     nextMode: 'cashier' | 'admin',
-    nextEmail: string,
     nextLoginId: string,
     nextPassword: string,
     nextCounter: string
@@ -130,18 +395,15 @@ export const CashierLogin: React.FC<CashierLoginProps> = ({
     try {
       if (rememberLogin) {
         const existing = loadSavedAutofill();
-        const trimmedEmail = nextEmail.trim().toLowerCase();
         const trimmedLoginId = nextLoginId.trim();
         const accountKey = `${nextMode}:${trimmedLoginId.toLowerCase()}`;
         const slot: SavedCredentialSlot = {
-          email: trimmedEmail,
           loginId: trimmedLoginId,
           password: nextPassword,
           selectedCounter: nextCounter,
         };
         const payload: SavedAutofillLogin = {
           loginMode: nextMode,
-          email: trimmedEmail,
           loginId: trimmedLoginId,
           password: nextPassword,
           selectedCounter: nextCounter,
@@ -197,10 +459,10 @@ export const CashierLogin: React.FC<CashierLoginProps> = ({
     e.preventDefault();
     setErrorMessage(null);
 
-    const trimmedEmail = email.trim().toLowerCase();
-    if (!isAllowedExternalEmail(trimmedEmail)) {
-      setIsUnauthorizedEmail(true);
-      setErrorMessage(UNAUTHORIZED_ACCESS_MESSAGE);
+    const activeSession = await getActiveSupabaseSession();
+    if (!verifiedGoogle || !activeSession?.access_token) {
+      setVerifiedGoogle(null);
+      setErrorMessage('Please click "Continue with Google" above to verify your authorized Gmail account first.');
       return;
     }
 
@@ -213,7 +475,7 @@ export const CashierLogin: React.FC<CashierLoginProps> = ({
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
-            email: trimmedEmail,
+            supabaseAccessToken: activeSession.access_token,
             loginId: loginId.trim(),
             password,
             mode: loginMode,
@@ -226,7 +488,6 @@ export const CashierLogin: React.FC<CashierLoginProps> = ({
         const resolvedCounter = data.cashier.assignedCounter || selectedCounter;
         persistAutofill(
           loginMode,
-          trimmedEmail,
           loginId.trim(),
           password,
           resolvedCounter
@@ -236,7 +497,13 @@ export const CashierLogin: React.FC<CashierLoginProps> = ({
         return;
       }
       if (res.status === 403 && data.unauthorizedEmail) {
+        await signOutSupabaseAuth();
+        setVerifiedGoogle(null);
+        setRejectedEmail(data.email || verifiedGoogle.email);
         setIsUnauthorizedEmail(true);
+      } else if (data.requiresGoogleSignIn) {
+        await signOutSupabaseAuth();
+        setVerifiedGoogle(null);
       }
       setErrorMessage(
         data.message ||
@@ -258,9 +525,6 @@ export const CashierLogin: React.FC<CashierLoginProps> = ({
     const accountSlot = latest.byAccount?.[`cashier:${cashier.loginId.toLowerCase()}`];
     setLoginId(cashier.loginId);
     setSelectedCounter(cashier.assignedCounter);
-    if (accountSlot?.email && isAllowedExternalEmail(accountSlot.email)) {
-      setEmail(accountSlot.email);
-    }
     setPassword(accountSlot?.password || '');
     setIsUnauthorizedEmail(false);
     setErrorMessage(null);
@@ -272,9 +536,6 @@ export const CashierLogin: React.FC<CashierLoginProps> = ({
     setLoginMode(nextMode);
     setIsUnauthorizedEmail(false);
     setErrorMessage(null);
-    if (modeSlot?.email && isAllowedExternalEmail(modeSlot.email)) {
-      setEmail(modeSlot.email);
-    }
 
     if (nextMode === 'admin') {
       const nextId = modeSlot?.loginId || defaultAdminId;
@@ -446,20 +707,90 @@ export const CashierLogin: React.FC<CashierLoginProps> = ({
               );
             })()}
 
-            {isUnauthorizedEmail ? (
+            {supabaseSetupHint ? (
+              <div className="p-3 bg-amber-50 border-2 border-amber-400 rounded-xl text-amber-950 space-y-2 animate-fadeIn">
+                <div className="flex items-start gap-2">
+                  <AlertCircle className="w-4 h-4 text-amber-700 flex-shrink-0 mt-0.5" />
+                  <div className="space-y-1 min-w-0">
+                    <div className="text-xs font-extrabold text-amber-950">
+                      Enable Google Provider in Supabase (One-Time Setup)
+                    </div>
+                    <p className="text-[11px] text-amber-900 leading-snug">
+                      Supabase returned <strong>“provider is not enabled”</strong> because Google Sign-In is still switched OFF in your Supabase project.
+                    </p>
+                  </div>
+                </div>
+
+                <ol className="text-[11px] text-amber-950 space-y-1.5 pl-4 list-decimal">
+                  <li>
+                    In <strong>Google Cloud Console</strong> → APIs &amp; Services → Credentials → OAuth 2.0 Web Client, add this Redirect URI:
+                    {supabaseSetupHint.callbackUrl && (
+                      <div className="mt-1 flex items-center gap-1.5 bg-white border border-amber-300 rounded-lg px-2 py-1">
+                        <code className="text-[10px] font-mono-code text-slate-800 truncate flex-1">
+                          {supabaseSetupHint.callbackUrl}
+                        </code>
+                        <button
+                          type="button"
+                          onClick={() => handleCopyValue('callback', supabaseSetupHint.callbackUrl)}
+                          className="text-[10px] font-bold text-blue-700 hover:text-blue-900 flex items-center gap-0.5 flex-shrink-0 cursor-pointer"
+                        >
+                          {copiedField === 'callback' ? <Check className="w-3 h-3 text-emerald-600" /> : <Copy className="w-3 h-3" />}
+                          <span>{copiedField === 'callback' ? 'Copied' : 'Copy'}</span>
+                        </button>
+                      </div>
+                    )}
+                  </li>
+                  <li>
+                    Open <strong>Supabase → Authentication → Providers → Google</strong>, switch it <strong>ON</strong>, paste your Google Client ID &amp; Secret, and click <strong>Save</strong>.
+                  </li>
+                  <li>
+                    In <strong>Supabase → Authentication → URL Configuration</strong>, add <code className="font-mono-code bg-white/80 px-1 rounded">https://pos-soft-eta.vercel.app/**</code> under Redirect URLs.
+                  </li>
+                </ol>
+
+                <div className="flex items-center justify-between gap-2 pt-1 border-t border-amber-200 flex-wrap">
+                  {supabaseSetupHint.projectRef ? (
+                    <a
+                      href={`https://supabase.com/dashboard/project/${supabaseSetupHint.projectRef}/auth/providers`}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex items-center gap-1 text-[11px] font-bold text-blue-800 bg-white border border-amber-300 hover:bg-amber-100 px-2.5 py-1 rounded-lg"
+                    >
+                      <span>Open Supabase Providers</span>
+                      <ExternalLink className="w-3 h-3" />
+                    </a>
+                  ) : (
+                    <span />
+                  )}
+                  <button
+                    type="button"
+                    onClick={handleGoogleSignIn}
+                    className="inline-flex items-center gap-1 text-[11px] font-bold text-white bg-blue-600 hover:bg-blue-700 px-2.5 py-1 rounded-lg cursor-pointer"
+                  >
+                    <RefreshCw className="w-3 h-3" />
+                    <span>Recheck &amp; Continue</span>
+                  </button>
+                </div>
+              </div>
+            ) : isUnauthorizedEmail ? (
               <div className="p-3.5 bg-rose-50 border-2 border-rose-400 rounded-xl text-rose-950 space-y-2 animate-fadeIn">
                 <div className="flex items-start gap-2.5">
                   <ShieldAlert className="w-5 h-5 text-rose-600 flex-shrink-0 mt-0.5" />
                   <div className="space-y-1">
                     <div className="text-xs font-extrabold text-rose-900 uppercase tracking-wide">
-                      Restricted External Link Access
+                      Restricted Google Account Access
                     </div>
+                    {rejectedEmail && (
+                      <div className="text-[11px] font-mono-code font-bold text-rose-700 bg-rose-100/90 px-2 py-0.5 rounded inline-block">
+                        {rejectedEmail} — Not Authorized
+                      </div>
+                    )}
                     <p className="text-xs sm:text-sm font-bold text-rose-800 leading-snug">
                       {UNAUTHORIZED_ACCESS_MESSAGE}
                     </p>
                   </div>
                 </div>
-                <div className="flex items-center justify-between pt-1 border-t border-rose-200/80">
+                <div className="flex items-center justify-between pt-1 border-t border-rose-200/80 gap-2 flex-wrap">
                   <a
                     href="tel:7602496460"
                     className="inline-flex items-center gap-1.5 text-[11px] font-extrabold text-rose-900 bg-rose-200/80 hover:bg-rose-200 px-2.5 py-1 rounded-lg transition-colors"
@@ -469,13 +800,10 @@ export const CashierLogin: React.FC<CashierLoginProps> = ({
                   </a>
                   <button
                     type="button"
-                    onClick={() => {
-                      setIsUnauthorizedEmail(false);
-                      setErrorMessage(null);
-                    }}
-                    className="text-[11px] font-bold text-slate-700 hover:text-slate-900 underline cursor-pointer"
+                    onClick={handleGoogleSignIn}
+                    className="text-[11px] font-bold text-slate-800 bg-white border border-slate-300 hover:bg-slate-50 px-2.5 py-1 rounded-lg cursor-pointer"
                   >
-                    Dismiss
+                    Try Another Google Account
                   </button>
                 </div>
               </div>
@@ -488,35 +816,86 @@ export const CashierLogin: React.FC<CashierLoginProps> = ({
               )
             )}
 
-            <form onSubmit={handleLogin} autoComplete="on" className="space-y-2.5">
-              {/* External Link Access Email ID (restricted to the 3 allowed emails) */}
-              <div>
-                <label
-                  htmlFor="login-email"
-                  className="block text-[11px] font-bold text-slate-700 uppercase tracking-wider mb-1"
-                >
-                  Allowed Access Email ID
-                </label>
-                <div className="relative">
-                  <Mail className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
-                  <input
-                    id="login-email"
-                    name="email"
-                    type="email"
-                    autoComplete="email"
-                    value={email}
-                    onChange={(e) => {
-                      setEmail(e.target.value);
-                      if (isUnauthorizedEmail) {
-                        setIsUnauthorizedEmail(false);
-                        setErrorMessage(null);
-                      }
-                    }}
-                    placeholder="Enter authorized Email ID"
-                    className="w-full pl-9 pr-3 py-2 text-xs sm:text-sm bg-slate-50 border border-slate-300 rounded-xl focus:bg-white focus:outline-none focus:ring-2 focus:ring-blue-500 font-medium"
-                    required
-                  />
+            {/* Step 1: Verified Google Sign-In Gate (Replaces typed Email input) */}
+            <div className="space-y-1.5">
+              <div className="flex items-center justify-between">
+                <span className="block text-[11px] font-bold text-slate-700 uppercase tracking-wider">
+                  Step 1 · Authorized Google Account
+                </span>
+                {verifiedGoogle && (
+                  <span className="text-[10px] font-bold text-emerald-700 flex items-center gap-1">
+                    <CheckCircle2 className="w-3 h-3" />
+                    <span>Verified</span>
+                  </span>
+                )}
+              </div>
+
+              {verifiedGoogle ? (
+                <div className="p-2.5 rounded-xl bg-emerald-50 border border-emerald-300 flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-2.5 min-w-0">
+                    {verifiedGoogle.picture ? (
+                      <img
+                        src={verifiedGoogle.picture}
+                        alt={verifiedGoogle.email}
+                        referrerPolicy="no-referrer"
+                        className="w-8 h-8 rounded-full border border-emerald-300 flex-shrink-0"
+                      />
+                    ) : (
+                      <div className="w-8 h-8 rounded-full bg-emerald-600 text-white flex items-center justify-center flex-shrink-0">
+                        <CheckCircle2 className="w-4 h-4" />
+                      </div>
+                    )}
+                    <div className="min-w-0">
+                      <div className="text-xs font-bold text-emerald-950 truncate">
+                        {verifiedGoogle.email}
+                      </div>
+                      <div className="text-[10px] text-emerald-700 font-semibold truncate">
+                        Google Identity Verified · Staff Login Unlocked
+                      </div>
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={handleSwitchGoogleAccount}
+                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-white hover:bg-emerald-100 text-emerald-900 border border-emerald-300 text-[10px] font-bold flex-shrink-0 cursor-pointer transition-colors"
+                  >
+                    <RefreshCw className="w-3 h-3" />
+                    <span>Switch</span>
+                  </button>
                 </div>
+              ) : (
+                <button
+                  type="button"
+                  onClick={handleGoogleSignIn}
+                  disabled={isGoogleChecking}
+                  className="w-full py-2.5 px-3.5 rounded-xl bg-white hover:bg-slate-50 active:scale-[0.99] border-2 border-slate-300 hover:border-blue-500 text-slate-800 font-bold text-xs sm:text-sm flex items-center justify-center gap-2.5 shadow-sm transition-all cursor-pointer disabled:opacity-60"
+                >
+                  {isGoogleChecking ? (
+                    <>
+                      <span className="w-4 h-4 border-2 border-blue-600 border-t-transparent rounded-full animate-spin" />
+                      <span>Verifying Google Account...</span>
+                    </>
+                  ) : (
+                    <>
+                      <GoogleLogoIcon className="w-4 h-4 flex-shrink-0" />
+                      <span>Continue with Google</span>
+                    </>
+                  )}
+                </button>
+              )}
+            </div>
+
+            <form onSubmit={handleLogin} autoComplete="on" className="space-y-2.5 pt-1 border-t border-slate-100">
+              <div className="flex items-center justify-between">
+                <span className="block text-[11px] font-bold text-slate-700 uppercase tracking-wider">
+                  Step 2 · {loginMode === 'admin' ? 'Administrator Credentials' : 'Cashier Credentials'}
+                </span>
+                {!verifiedGoogle && (
+                  <span className="text-[10px] font-semibold text-amber-700 flex items-center gap-1">
+                    <Lock className="w-3 h-3" />
+                    <span>Verify Google first</span>
+                  </span>
+                )}
               </div>
 
               {/* Cashier / Admin ID */}
@@ -615,11 +994,13 @@ export const CashierLogin: React.FC<CashierLoginProps> = ({
               {/* Submit */}
               <button
                 type="submit"
-                disabled={isLoading}
-                className={`w-full py-2.5 active:scale-[0.99] text-white font-bold text-sm rounded-xl flex items-center justify-center gap-2 shadow-lg transition-all cursor-pointer ${
-                  loginMode === 'admin'
-                    ? 'bg-slate-900 hover:bg-slate-800 shadow-slate-950/20'
-                    : 'bg-blue-600 hover:bg-blue-500 shadow-blue-950/20'
+                disabled={isLoading || !verifiedGoogle}
+                className={`w-full py-2.5 active:scale-[0.99] text-white font-bold text-sm rounded-xl flex items-center justify-center gap-2 shadow-lg transition-all ${
+                  !verifiedGoogle
+                    ? 'bg-slate-400 cursor-not-allowed shadow-none'
+                    : loginMode === 'admin'
+                    ? 'bg-slate-900 hover:bg-slate-800 shadow-slate-950/20 cursor-pointer'
+                    : 'bg-blue-600 hover:bg-blue-500 shadow-blue-950/20 cursor-pointer'
                 }`}
               >
                 {isLoading ? (
@@ -627,6 +1008,11 @@ export const CashierLogin: React.FC<CashierLoginProps> = ({
                     <span className="w-4 h-4 border-2 border-white border-t-transparent rounded-full animate-spin"></span>
                     <span>Verifying Authorization...</span>
                   </span>
+                ) : !verifiedGoogle ? (
+                  <>
+                    <Lock className="w-4 h-4" />
+                    <span>Continue with Google Above to Unlock</span>
+                  </>
                 ) : (
                   <>
                     <Lock className="w-4 h-4" />
@@ -692,9 +1078,6 @@ export const CashierLogin: React.FC<CashierLoginProps> = ({
                       latest.byMode?.admin ||
                       latest.byAccount?.[`admin:${defaultAdminId.toLowerCase()}`];
                     setLoginId(adminSlot?.loginId || defaultAdminId);
-                    if (adminSlot?.email && isAllowedExternalEmail(adminSlot.email)) {
-                      setEmail(adminSlot.email);
-                    }
                     setPassword(adminSlot?.password || '');
                     setSelectedCounter(adminSlot?.selectedCounter || defaultAdminCounter);
                     setIsUnauthorizedEmail(false);

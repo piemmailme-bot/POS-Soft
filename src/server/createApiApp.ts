@@ -68,6 +68,9 @@ import {
   ensureDailyAutoBackupSnapshot,
   verifySessionToken,
   verifyActiveMemberSession,
+  isStrictlyAllowedViewerEmail,
+  getPublicSupabaseAuthStatus,
+  verifySupabaseGoogleAccessToken,
   UNAUTHORIZED_EXTERNAL_ACCESS_MESSAGE,
 } from '../db/supabaseManager.ts';
 import { buildUserGuideBuffer } from '../utils/userGuideDocx.ts';
@@ -236,19 +239,86 @@ export function createApiApp(options: CreateApiAppOptions = {}): express.Express
   });
 
   // ==========================================
-  // AUTHENTICATION ROUTES
+  // AUTHENTICATION ROUTES (100% SUPABASE AUTH)
   // ==========================================
+  app.get('/api/auth/supabase-public-config', async (_req, res) => {
+    const cfg = await getPublicSupabaseAuthStatus();
+    res.json(cfg);
+  });
+
+  app.post('/api/auth/verify-google', async (req, res) => {
+    try {
+      const { supabaseAccessToken } = req.body || {};
+      const verified = await verifySupabaseGoogleAccessToken(supabaseAccessToken);
+      if (!verified.valid) {
+        return res.status(verified.statusCode).json({
+          authorized: false,
+          message: verified.reason,
+        });
+      }
+      if (!isStrictlyAllowedViewerEmail(verified.email)) {
+        return res.status(403).json({
+          authorized: false,
+          unauthorizedEmail: true,
+          email: verified.email,
+          message: UNAUTHORIZED_EXTERNAL_ACCESS_MESSAGE,
+        });
+      }
+      return res.json({
+        authorized: true,
+        email: verified.email,
+        name: verified.name || null,
+        picture: verified.picture || null,
+      });
+    } catch (error: any) {
+      console.error('Error verifying Supabase Google account:', error);
+      return res.status(500).json({
+        authorized: false,
+        message: 'Could not verify Google Sign-In right now. Please try again.',
+      });
+    }
+  });
+
   app.post('/api/auth/login', async (req, res) => {
     try {
-      const { email, loginId, password, counter, mode } = req.body || {};
-      const result = await authenticateCashier({ email, loginId, password, counter, mode });
+      const { supabaseAccessToken, loginId, password, counter, mode } = req.body || {};
+
+      // Strictly require a server-verified Supabase Google OAuth access token.
+      // Any plain email field from the client is ignored to prevent email spoofing.
+      const verifiedGoogle = await verifySupabaseGoogleAccessToken(supabaseAccessToken);
+      if (!verifiedGoogle.valid) {
+        return res.status(verifiedGoogle.statusCode).json({
+          success: false,
+          statusCode: verifiedGoogle.statusCode,
+          requiresGoogleSignIn: true,
+          message: verifiedGoogle.reason,
+        });
+      }
+
+      if (!isStrictlyAllowedViewerEmail(verifiedGoogle.email)) {
+        return res.status(403).json({
+          success: false,
+          statusCode: 403,
+          unauthorizedEmail: true,
+          email: verifiedGoogle.email,
+          message: UNAUTHORIZED_EXTERNAL_ACCESS_MESSAGE,
+        });
+      }
+
+      const result = await authenticateCashier({
+        email: verifiedGoogle.email,
+        loginId,
+        password,
+        counter,
+        mode,
+      });
       if (result.success && result.cashier) {
         await addAuditLogEntry({
           id: `audit-login-${Date.now()}`,
           timestamp: getIstDateTimeStr(),
           action: 'MEMBER_LOGIN',
           performedBy: `${result.cashier.name} (${result.cashier.email || result.cashier.loginId})`,
-          details: `Signed in with authorized Email ID "${result.cashier.email}" as ${result.cashier.role} on ${result.cashier.assignedCounter}.`,
+          details: `Signed in via Supabase-verified Google Account "${result.cashier.email}" as ${result.cashier.role} on ${result.cashier.assignedCounter}.`,
         });
       }
       res.status(result.statusCode).json(result);
