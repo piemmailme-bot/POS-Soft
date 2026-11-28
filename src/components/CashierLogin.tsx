@@ -33,10 +33,20 @@ interface CashierLoginProps {
 
 const AUTOFILL_STORAGE_KEY = 'nabkul_autofill_login_v1';
 
-export const ALLOWED_EXTERNAL_LINK_EMAILS: readonly string[] = [
+const DEFAULT_ALLOWED_EMAILS: readonly string[] = [
   'piemmailme@gmail.com',
   'cadpfscsltd@gmail.com',
 ];
+
+export const ALLOWED_EXTERNAL_LINK_EMAILS: readonly string[] = (() => {
+  const raw = String((import.meta as any).env?.VITE_ALLOWED_LOGIN_EMAILS || '').trim();
+  if (!raw) return DEFAULT_ALLOWED_EMAILS;
+  const parsed = raw
+    .split(',')
+    .map((e) => e.trim().toLowerCase())
+    .filter((e) => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(e));
+  return parsed.length > 0 ? Array.from(new Set(parsed)) : DEFAULT_ALLOWED_EMAILS;
+})();
 
 export const UNAUTHORIZED_ACCESS_MESSAGE =
   'Sorry You are Not Authorised to open This, please connect with 7602496460.';
@@ -96,7 +106,7 @@ export const CashierLogin: React.FC<CashierLoginProps> = ({
   const [rememberLogin, setRememberLogin] = useState<boolean>(savedAutofill.remember !== false);
   const [loginMode, setLoginMode] = useState<'cashier' | 'admin'>(initialMode);
   const [email, setEmail] = useState(
-    savedAutofill.email || initialModeSlot?.email || 'piemmailme@gmail.com'
+    savedAutofill.email || initialModeSlot?.email || ''
   );
   const [loginId, setLoginId] = useState(savedAutofill.loginId || initialModeSlot?.loginId || '');
   const [password, setPassword] = useState(savedAutofill.password || initialModeSlot?.password || '');
@@ -494,7 +504,6 @@ export const CashierLogin: React.FC<CashierLoginProps> = ({
                     name="email"
                     type="email"
                     autoComplete="email"
-                    list="allowed-external-emails"
                     value={email}
                     onChange={(e) => {
                       setEmail(e.target.value);
@@ -503,15 +512,10 @@ export const CashierLogin: React.FC<CashierLoginProps> = ({
                         setErrorMessage(null);
                       }
                     }}
-                    placeholder="Enter allowed Email ID"
+                    placeholder="Enter authorized Email ID"
                     className="w-full pl-9 pr-3 py-2 text-xs sm:text-sm bg-slate-50 border border-slate-300 rounded-xl focus:bg-white focus:outline-none focus:ring-2 focus:ring-blue-500 font-medium"
                     required
                   />
-                  <datalist id="allowed-external-emails">
-                    <option value="piemmailme@gmail.com" />
-                    <option value="piem@anudip.org" />
-                    <option value="cadpfscsltd@gmail.com" />
-                  </datalist>
                 </div>
               </div>
 

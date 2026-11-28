@@ -41,7 +41,7 @@ const TOKEN_SECRET =
   process.env.SUPABASE_SERVICE_ROLE_KEY ||
   process.env.SUPABASE_ANON_KEY ||
   process.env.VITE_SUPABASE_ANON_KEY ||
-  'deganga-cadpfscs-supabase-direct-session-secret-v1';
+  crypto.randomBytes(32).toString('hex');
 const DEFAULT_DEVELOPER_EMAIL = (process.env.DEVELOPER_EMAIL || 'piemmailme@gmail.com')
   .trim()
   .toLowerCase();
@@ -58,14 +58,28 @@ export function normalizeEmailAddress(email?: string | null): string {
   return String(email || '').trim().toLowerCase();
 }
 
-export function isStrictlyAllowedViewerEmail(email?: string | null): boolean {
-  const normalized = normalizeEmailAddress(email);
-  if (!normalized) return false;
-  return STRICT_ALLOWED_VIEWER_EMAILS.includes(normalized);
-}
-
 export function isValidEmailFormat(email: string): boolean {
   return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email);
+}
+
+export function getAllowedViewerEmails(): string[] {
+  const rawEnv = String(process.env.ALLOWED_LOGIN_EMAILS || '').trim();
+  if (rawEnv) {
+    const parsed = rawEnv
+      .split(',')
+      .map((item) => normalizeEmailAddress(item))
+      .filter((item) => item && isValidEmailFormat(item));
+    if (parsed.length > 0) {
+      return Array.from(new Set(parsed));
+    }
+  }
+  return [...STRICT_ALLOWED_VIEWER_EMAILS];
+}
+
+export function isStrictlyAllowedViewerEmail(email?: string | null): boolean {
+  const normalized = normalizeEmailAddress(email);
+  if (!normalized || !isValidEmailFormat(normalized)) return false;
+  return getAllowedViewerEmails().includes(normalized);
 }
 
 export function hashPassword(plain: string): string {
@@ -1802,7 +1816,7 @@ export async function addLedgerItems(
 }
 
 // ==========================================
-// EXTERNAL LINK ACCESS RESTRICTION (3 ALLOWED EMAILS ONLY — NO DB TABLE)
+// EXTERNAL LINK ACCESS RESTRICTION (STRICTLY ALLOWED EMAILS ONLY)
 // ==========================================
 export async function verifyActiveMemberSession(token?: string | null): Promise<{
   valid: boolean;
@@ -4269,21 +4283,36 @@ function normalizeDrawerClosing(
       : raw.varianceAmount !== undefined
       ? Number(Number(raw.varianceAmount).toFixed(2))
       : Number((counted - expected).toFixed(2));
+  const openingFloat = Number(Number(raw.openingFloat || 0).toFixed(2));
+  const cashSales = Number(Number(raw.cashSalesTotal ?? raw.cashSales ?? 0).toFixed(2));
+  const upiSales = Number(Number(raw.upiSalesTotal ?? raw.upiSales ?? 0).toFixed(2));
+  const creditSales = Number(Number(raw.creditSales ?? 0).toFixed(2));
+  const cashInflows = Number(Number(raw.cashInflowsTotal ?? raw.cashInflows ?? 0).toFixed(2));
+  const cashOutflows = Number(Number(raw.cashOutflowsTotal ?? raw.cashOutflows ?? 0).toFixed(2));
+  const notes = raw.notes || raw.remarks ? String(raw.notes || raw.remarks).trim() : '';
+
   return {
     id: String(raw.id || `zrep-${dateStr}-${Date.now().toString().slice(-4)}`),
     closingDate: dateStr,
     closedAt: String(raw.closedAt || raw.createdAt || getIstDateTimeStr()),
     closedBy: String(raw.closedBy || raw.cashierName || 'Cashier'),
-    openingFloat: Number(Number(raw.openingFloat || 0).toFixed(2)),
-    cashSalesTotal: Number(Number(raw.cashSalesTotal ?? raw.cashSales ?? 0).toFixed(2)),
-    upiSalesTotal: Number(Number(raw.upiSalesTotal ?? raw.upiSales ?? 0).toFixed(2)),
-    cashInflowsTotal: Number(Number(raw.cashInflowsTotal ?? raw.cashInflows ?? 0).toFixed(2)),
-    cashOutflowsTotal: Number(Number(raw.cashOutflowsTotal ?? raw.cashOutflows ?? 0).toFixed(2)),
+    openingFloat,
+    cashSales,
+    cashSalesTotal: cashSales,
+    upiSales,
+    upiSalesTotal: upiSales,
+    creditSales,
+    cashInflows,
+    cashInflowsTotal: cashInflows,
+    cashOutflows,
+    cashOutflowsTotal: cashOutflows,
     expectedCash: expected,
     physicalCashCounted: counted,
+    actualCountedCash: counted,
     variance,
     denominations: raw.denominations && typeof raw.denominations === 'object' ? raw.denominations : {},
-    notes: raw.notes || raw.remarks ? String(raw.notes || raw.remarks).trim() : '',
+    notes,
+    remarks: notes,
   };
 }
 
@@ -4292,12 +4321,12 @@ function serializeDrawerClosingForSupabase(closing: DailyDrawerClosing) {
     id: closing.id,
     closingDate: closing.closingDate,
     systemExpectedCash: closing.expectedCash ?? 0,
-    physicalCountedCash: closing.physicalCashCounted ?? 0,
+    physicalCountedCash: closing.physicalCashCounted ?? closing.actualCountedCash ?? 0,
     varianceAmount: closing.variance ?? 0,
     denominations: closing.denominations || {},
     closedBy: closing.closedBy || 'Cashier',
     closedAt: closing.closedAt || getIstDateTimeStr(),
-    notes: closing.notes || '',
+    notes: closing.notes || closing.remarks || '',
   };
 }
 
@@ -4316,6 +4345,26 @@ function parseDrawerClosingFromAuditDetails(details?: string): DailyDrawerClosin
   }
 }
 
+function mergeDrawerClosingRichFields(
+  base: DailyDrawerClosing,
+  rich: DailyDrawerClosing
+): DailyDrawerClosing {
+  return normalizeDrawerClosing({
+    ...base,
+    openingFloat: base.openingFloat || rich.openingFloat,
+    cashSalesTotal: (base.cashSalesTotal ?? 0) || (rich.cashSalesTotal ?? 0),
+    upiSalesTotal: (base.upiSalesTotal ?? 0) || (rich.upiSalesTotal ?? 0),
+    creditSales: (base.creditSales ?? 0) || (rich.creditSales ?? 0),
+    cashInflowsTotal: (base.cashInflowsTotal ?? 0) || (rich.cashInflowsTotal ?? 0),
+    cashOutflowsTotal: (base.cashOutflowsTotal ?? 0) || (rich.cashOutflowsTotal ?? 0),
+    notes: base.notes || rich.notes,
+    denominations:
+      base.denominations && Object.keys(base.denominations).length > 0
+        ? base.denominations
+        : rich.denominations,
+  });
+}
+
 export async function getAllDrawerClosings(): Promise<DailyDrawerClosing[]> {
   const mergedMap = new Map<string, DailyDrawerClosing>();
   for (const dc of memoryStore.drawerClosings) {
@@ -4325,7 +4374,10 @@ export async function getAllDrawerClosings(): Promise<DailyDrawerClosing[]> {
   for (const log of memoryStore.auditLogs) {
     if (log.action === 'DRAWER_CLOSING_TX') {
       const parsed = parseDrawerClosingFromAuditDetails(log.details);
-      if (parsed && !mergedMap.has(parsed.id)) mergedMap.set(parsed.id, parsed);
+      if (parsed) {
+        const existing = mergedMap.get(parsed.id);
+        mergedMap.set(parsed.id, existing ? mergeDrawerClosingRichFields(existing, parsed) : parsed);
+      }
     }
   }
   if (supabase && supabaseStatus.connected) {
@@ -4339,7 +4391,8 @@ export async function getAllDrawerClosings(): Promise<DailyDrawerClosing[]> {
       if (!tableErr && Array.isArray(tableRows)) {
         for (const row of tableRows) {
           const norm = normalizeDrawerClosing(row);
-          mergedMap.set(norm.id, norm);
+          const prev = mergedMap.get(norm.id);
+          mergedMap.set(norm.id, prev ? mergeDrawerClosingRichFields(norm, prev) : norm);
           existingIds.add(norm.id);
         }
       }
@@ -4354,7 +4407,8 @@ export async function getAllDrawerClosings(): Promise<DailyDrawerClosing[]> {
         for (const row of auditRows) {
           const parsed = parseDrawerClosingFromAuditDetails(row.details);
           if (parsed) {
-            if (!mergedMap.has(parsed.id)) mergedMap.set(parsed.id, parsed);
+            const prev = mergedMap.get(parsed.id);
+            mergedMap.set(parsed.id, prev ? mergeDrawerClosingRichFields(prev, parsed) : parsed);
             if (!tableErr && !existingIds.has(parsed.id)) {
               missingFromTable.push(parsed);
               existingIds.add(parsed.id);
@@ -4391,18 +4445,17 @@ export async function addDrawerClosing(
 
   if (supabase && supabaseStatus.connected) {
     try {
-      const { error } = await supabase
+      await supabase
         .from('drawer_closings')
         .upsert([serializeDrawerClosingForSupabase(closing)]);
-      if (error) {
-        await addAuditLogEntry({
-          id: `audit-${closing.id}`,
-          timestamp: `${closing.closingDate} ${getIstTimeStr()}`,
-          action: 'DRAWER_CLOSING_TX',
-          performedBy: closing.closedBy || 'Cashier',
-          details: `[DRAWER_CLOSING_TX:${JSON.stringify(closing)}] Z-Report ${closing.closingDate}: Expected ₹${Number(closing.expectedCash || 0).toFixed(2)}, Counted ₹${Number(closing.physicalCashCounted || 0).toFixed(2)}, Diff ₹${Number(closing.variance || 0).toFixed(2)}`,
-        });
-      }
+      // Always also persist the full breakdown snapshot in audit_logs so float/sales/inflows/outflows survive reloads
+      await addAuditLogEntry({
+        id: `audit-${closing.id}`,
+        timestamp: `${closing.closingDate} ${getIstTimeStr()}`,
+        action: 'DRAWER_CLOSING_TX',
+        performedBy: closing.closedBy || 'Cashier',
+        details: `[DRAWER_CLOSING_TX:${JSON.stringify(closing)}] Z-Report ${closing.closingDate}: Expected ₹${Number(closing.expectedCash || 0).toFixed(2)}, Counted ₹${Number(closing.physicalCashCounted || 0).toFixed(2)}, Diff ₹${Number(closing.variance || 0).toFixed(2)}`,
+      });
     } catch (e) {
       console.error('[Supabase Error] addDrawerClosing:', e);
     }

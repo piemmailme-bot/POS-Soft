@@ -15,6 +15,8 @@ import {
   ArrowDownLeft,
   ArrowUpRight,
   CreditCard,
+  Eye,
+  RotateCcw,
 } from 'lucide-react';
 import {
   SaleTransactionItem,
@@ -78,127 +80,237 @@ export const CashDrawerSummary: React.FC<CashDrawerSummaryProps> = ({
   const [remarks, setRemarks] = useState('');
   const [isPreviewOpen, setIsPreviewOpen] = useState(false);
   const [saveMessage, setSaveMessage] = useState<string | null>(null);
+  const [archiveDateFilter, setArchiveDateFilter] = useState<string>('');
+  const [viewingClosing, setViewingClosing] = useState<DailyDrawerClosing | null>(null);
+  const pendingLoadClosingRef = React.useRef<DailyDrawerClosing | null>(null);
 
   const [counts, setCounts] = useState<{ [denom: number]: number }>({ ...ZERO_COUNTS });
 
-  // Always start every date cleanly at 0 until the cashier enters their count & float
+  // Start every newly selected date cleanly at 0 unless explicitly loading an archived snapshot
   useEffect(() => {
+    if (pendingLoadClosingRef.current && pendingLoadClosingRef.current.closingDate === selectedDate) {
+      const target = pendingLoadClosingRef.current;
+      pendingLoadClosingRef.current = null;
+      setOpeningFloat(Number(target.openingFloat || 0));
+      const loadedCounts: { [denom: number]: number } = { ...ZERO_COUNTS };
+      const rawDenoms = target.denominations || target.denominationBreakdown || {};
+      for (const d of DENOMINATIONS) {
+        loadedCounts[d] = Number(rawDenoms[String(d)] ?? rawDenoms[d as unknown as string] ?? 0) || 0;
+      }
+      setCounts(loadedCounts);
+      setRemarks(target.remarks || target.notes || '');
+      return;
+    }
     setOpeningFloat(0);
     setCounts({ ...ZERO_COUNTS });
   }, [selectedDate]);
 
-  // Group sales by invoiceNo for selectedDate so SPLIT & CREDIT cashPaid/upiPaid/creditDue are counted accurately per invoice
-  const daySalesSummary = useMemo(() => {
-    const dayRows = ledger.filter((item) => (item.saleDate || item.date || '').slice(0, 10) === selectedDate);
-    const invoiceMap = new Map<
-      string,
-      {
-        mode: string;
-        grossTotal: number;
-        cashPaid?: number;
-        upiPaid?: number;
-        creditDue?: number;
+  const computeDayFigures = React.useCallback(
+    (targetDate: string) => {
+      const dayRows = ledger.filter((item) => (item.saleDate || item.date || '').slice(0, 10) === targetDate);
+      const invoiceMap = new Map<
+        string,
+        {
+          mode: string;
+          grossTotal: number;
+          cashPaid?: number;
+          upiPaid?: number;
+          creditDue?: number;
+        }
+      >();
+
+      for (const row of dayRows) {
+        const invKey = row.invoiceNo || `ROW-${row.saleItemId || row.id}`;
+        const existing = invoiceMap.get(invKey);
+        if (!existing) {
+          invoiceMap.set(invKey, {
+            mode: row.paymentMode,
+            grossTotal: Number(row.lineTotal || 0),
+            cashPaid: row.cashPaid,
+            upiPaid: row.upiPaid,
+            creditDue: row.creditDue,
+          });
+        } else {
+          existing.grossTotal = Number((existing.grossTotal + Number(row.lineTotal || 0)).toFixed(2));
+        }
       }
-    >();
 
-    for (const row of dayRows) {
-      const invKey = row.invoiceNo || `ROW-${row.saleItemId || row.id}`;
-      const existing = invoiceMap.get(invKey);
-      if (!existing) {
-        invoiceMap.set(invKey, {
-          mode: row.paymentMode,
-          grossTotal: Number(row.lineTotal || 0),
-          cashPaid: row.cashPaid,
-          upiPaid: row.upiPaid,
-          creditDue: row.creditDue,
-        });
-      } else {
-        existing.grossTotal = Number((existing.grossTotal + Number(row.lineTotal || 0)).toFixed(2));
+      let cashSales = 0;
+      let upiSales = 0;
+      let creditSales = 0;
+
+      for (const inv of invoiceMap.values()) {
+        const total = Math.round(inv.grossTotal);
+        if (inv.mode === 'CASH') {
+          cashSales += total;
+        } else if (inv.mode === 'UPI') {
+          upiSales += total;
+        } else if (inv.mode === 'SPLIT') {
+          const c = inv.cashPaid !== undefined ? Number(inv.cashPaid) : Math.round(total / 2);
+          const u = inv.upiPaid !== undefined ? Number(inv.upiPaid) : Math.max(0, total - c);
+          cashSales += c;
+          upiSales += u;
+        } else if (inv.mode === 'CREDIT') {
+          const c = inv.cashPaid !== undefined ? Number(inv.cashPaid) : 0;
+          const cr = inv.creditDue !== undefined ? Number(inv.creditDue) : Math.max(0, total - c);
+          cashSales += c;
+          creditSales += cr;
+        }
       }
-    }
 
-    let cashSales = 0;
-    let upiSales = 0;
-    let creditSales = 0;
+      const dayVouchers = accountVouchers.filter(
+        (v) => v.voucherDate === targetDate && v.paymentMode === 'CASH'
+      );
+      const voucherInflows = dayVouchers
+        .filter(
+          (v) =>
+            v.voucherType === 'OTHER_INCOME' ||
+            v.voucherType === 'MEMBER_RECEIPT' ||
+            v.voucherType === 'CONTRA_BANK_TO_CASH'
+        )
+        .reduce((s, v) => s + Number(v.amount || 0), 0);
 
-    for (const inv of invoiceMap.values()) {
-      const total = Math.round(inv.grossTotal);
-      if (inv.mode === 'CASH') {
-        cashSales += total;
-      } else if (inv.mode === 'UPI') {
-        upiSales += total;
-      } else if (inv.mode === 'SPLIT') {
-        const c = inv.cashPaid !== undefined ? Number(inv.cashPaid) : Math.round(total / 2);
-        const u = inv.upiPaid !== undefined ? Number(inv.upiPaid) : Math.max(0, total - c);
-        cashSales += c;
-        upiSales += u;
-      } else if (inv.mode === 'CREDIT') {
-        const c = inv.cashPaid !== undefined ? Number(inv.cashPaid) : 0;
-        const cr = inv.creditDue !== undefined ? Number(inv.creditDue) : Math.max(0, total - c);
-        cashSales += c;
-        creditSales += cr;
-      }
-    }
+      const voucherOutflows = dayVouchers
+        .filter(
+          (v) =>
+            v.voucherType === 'EXPENSE' ||
+            v.voucherType === 'SUPPLIER_PAYMENT' ||
+            v.voucherType === 'CONTRA_CASH_TO_BANK'
+        )
+        .reduce((s, v) => s + Number(v.amount || 0), 0);
 
-    return {
-      cashSales: Number(cashSales.toFixed(2)),
-      upiSales: Number(upiSales.toFixed(2)),
-      creditSales: Number(creditSales.toFixed(2)),
-      invoiceCount: invoiceMap.size,
+      const cashPurchases = purchaseTransactions
+        .filter(
+          (tx) =>
+            (tx.purchaseDate || '').slice(0, 10) === targetDate &&
+            tx.paymentStatus === 'CASH'
+        )
+        .reduce((s, tx) => s + Number(tx.totalAmount || 0), 0);
+
+      const cashGstChallans = gstPayments
+        .filter((p) => p.paymentDate === targetDate && (p.paymentSource || p.paymentMode) === 'CASH')
+        .reduce((s, p) => s + Number(p.totalPaid || 0), 0);
+
+      const cashSaleRefunds = returnNotes
+        .filter(
+          (n) =>
+            (n.noteDate || n.returnDate || '').slice(0, 10) === targetDate &&
+            n.noteType === 'CREDIT_NOTE' &&
+            (n.settlementMode || n.refundMode) === 'CASH'
+        )
+        .reduce((s, n) => s + Number(n.totalAmount || 0), 0);
+
+      return {
+        cashSales: Number(cashSales.toFixed(2)),
+        upiSales: Number(upiSales.toFixed(2)),
+        creditSales: Number(creditSales.toFixed(2)),
+        invoiceCount: invoiceMap.size,
+        inflows: Number(voucherInflows.toFixed(2)),
+        outflows: Number(
+          (voucherOutflows + cashPurchases + cashGstChallans + cashSaleRefunds).toFixed(2)
+        ),
+      };
+    },
+    [ledger, accountVouchers, purchaseTransactions, gstPayments, returnNotes]
+  );
+
+  const selectedDayFigures = useMemo(
+    () => computeDayFigures(selectedDate),
+    [computeDayFigures, selectedDate]
+  );
+
+  const daySalesSummary = {
+    cashSales: selectedDayFigures.cashSales,
+    upiSales: selectedDayFigures.upiSales,
+    creditSales: selectedDayFigures.creditSales,
+    invoiceCount: selectedDayFigures.invoiceCount,
+  };
+  const dayCashFlows = {
+    inflows: selectedDayFigures.inflows,
+    outflows: selectedDayFigures.outflows,
+  };
+
+  const resolveArchivedClosing = React.useCallback(
+    (c: DailyDrawerClosing) => {
+      const storedFloat = Number(c.openingFloat ?? 0);
+      const storedCashSales = Number(c.cashSales ?? c.cashSalesTotal ?? 0);
+      const storedUpiSales = Number(c.upiSales ?? c.upiSalesTotal ?? 0);
+      const storedCreditSales = Number(c.creditSales ?? 0);
+      const storedInflows = Number(c.cashInflows ?? c.cashInflowsTotal ?? 0);
+      const storedOutflows = Number(c.cashOutflows ?? c.cashOutflowsTotal ?? 0);
+      const expectedCash = Number(c.expectedCash ?? 0);
+      const countedCash = Number(
+        c.actualCountedCash ?? c.physicalCashCounted ?? c.countedCash ?? 0
+      );
+      const varianceVal = Number(c.variance ?? countedCash - expectedCash);
+
+      // Fallback for legacy archived rows where breakdown columns were not stored
+      const needsFallback =
+        storedCashSales === 0 &&
+        storedInflows === 0 &&
+        storedOutflows === 0 &&
+        expectedCash !== 0;
+
+      const fallback = needsFallback ? computeDayFigures(c.closingDate) : null;
+      const cashSales = fallback ? fallback.cashSales : storedCashSales;
+      const upiSales = storedUpiSales || (fallback ? fallback.upiSales : 0);
+      const creditSales = storedCreditSales || (fallback ? fallback.creditSales : 0);
+      const cashInflows = fallback ? fallback.inflows : storedInflows;
+      const cashOutflows = fallback ? fallback.outflows : storedOutflows;
+      const openingFloatVal =
+        storedFloat ||
+        (fallback
+          ? Math.max(0, Number((expectedCash - (cashSales + cashInflows - cashOutflows)).toFixed(2)))
+          : 0);
+
+      return {
+        openingFloat: openingFloatVal,
+        cashSales,
+        upiSales,
+        creditSales,
+        cashInflows,
+        cashOutflows,
+        expectedCash,
+        countedCash,
+        variance: varianceVal,
+        notes: c.remarks || c.notes || '',
+        closedBy: c.closedBy || c.cashierName || 'Cashier',
+        closedAt: c.closedAt || c.createdAt || '',
+        denominations: c.denominations || c.denominationBreakdown || {},
+      };
+    },
+    [computeDayFigures]
+  );
+
+  const filteredDrawerClosings = useMemo(() => {
+    if (!archiveDateFilter) return drawerClosings;
+    return drawerClosings.filter((c) => c.closingDate === archiveDateFilter);
+  }, [drawerClosings, archiveDateFilter]);
+
+  const handleLoadArchivedClosing = (c: DailyDrawerClosing) => {
+    const resolved = resolveArchivedClosing(c);
+    const enriched: DailyDrawerClosing = {
+      ...c,
+      openingFloat: resolved.openingFloat,
+      denominations: resolved.denominations,
+      remarks: resolved.notes,
     };
-  }, [ledger, selectedDate]);
-
-  // Cash Inflows & Outflows on selectedDate from Vouchers, Cash Purchases, PMT-06 Cash & Credit Note Cash Refunds
-  const dayCashFlows = useMemo(() => {
-    const dayVouchers = accountVouchers.filter(
-      (v) => v.voucherDate === selectedDate && v.paymentMode === 'CASH'
-    );
-    const voucherInflows = dayVouchers
-      .filter(
-        (v) =>
-          v.voucherType === 'OTHER_INCOME' ||
-          v.voucherType === 'MEMBER_RECEIPT' ||
-          v.voucherType === 'CONTRA_BANK_TO_CASH'
-      )
-      .reduce((s, v) => s + Number(v.amount || 0), 0);
-
-    const voucherOutflows = dayVouchers
-      .filter(
-        (v) =>
-          v.voucherType === 'EXPENSE' ||
-          v.voucherType === 'SUPPLIER_PAYMENT' ||
-          v.voucherType === 'CONTRA_CASH_TO_BANK'
-      )
-      .reduce((s, v) => s + Number(v.amount || 0), 0);
-
-    const cashPurchases = purchaseTransactions
-      .filter(
-        (tx) =>
-          (tx.purchaseDate || '').slice(0, 10) === selectedDate &&
-          tx.paymentStatus === 'CASH'
-      )
-      .reduce((s, tx) => s + Number(tx.totalAmount || 0), 0);
-
-    const cashGstChallans = gstPayments
-      .filter((p) => p.paymentDate === selectedDate && (p.paymentSource || p.paymentMode) === 'CASH')
-      .reduce((s, p) => s + Number(p.totalPaid || 0), 0);
-
-    const cashSaleRefunds = returnNotes
-      .filter(
-        (n) =>
-          (n.noteDate || n.returnDate || '').slice(0, 10) === selectedDate &&
-          n.noteType === 'CREDIT_NOTE' &&
-          (n.settlementMode || n.refundMode) === 'CASH'
-      )
-      .reduce((s, n) => s + Number(n.totalAmount || 0), 0);
-
-    return {
-      inflows: Number(voucherInflows.toFixed(2)),
-      outflows: Number(
-        (voucherOutflows + cashPurchases + cashGstChallans + cashSaleRefunds).toFixed(2)
-      ),
-    };
-  }, [accountVouchers, purchaseTransactions, gstPayments, returnNotes, selectedDate]);
+    if (c.closingDate === selectedDate) {
+      setOpeningFloat(resolved.openingFloat);
+      const loadedCounts: { [denom: number]: number } = { ...ZERO_COUNTS };
+      for (const d of DENOMINATIONS) {
+        loadedCounts[d] = Number(resolved.denominations[String(d)] ?? 0) || 0;
+      }
+      setCounts(loadedCounts);
+      setRemarks(resolved.notes);
+    } else {
+      pendingLoadClosingRef.current = enriched;
+      setSelectedDate(c.closingDate);
+    }
+    setViewingClosing(null);
+    setSaveMessage(`Loaded archived Z-Report for ${c.closingDate} into register.`);
+    setTimeout(() => setSaveMessage(null), 4000);
+  };
 
   const cashSalesTotal = daySalesSummary.cashSales;
   const upiSalesTotal = daySalesSummary.upiSales;
@@ -601,83 +713,142 @@ export const CashDrawerSummary: React.FC<CashDrawerSummaryProps> = ({
       {/* Saved Daily Z-Report Closings Archive */}
       {drawerClosings.length > 0 && (
         <div className="bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden">
-          <div className="px-5 py-3.5 bg-slate-50 border-b border-slate-200 flex items-center justify-between">
-            <h4 className="font-extrabold text-sm text-slate-900">
-              Archived Daily Z-Report Closings ({drawerClosings.length})
-            </h4>
-            <span className="text-[11px] text-slate-500">
-              Audited shift &amp; day-end cash drawer snapshots
-            </span>
+          <div className="px-5 py-3.5 bg-slate-50 border-b border-slate-200 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+            <div>
+              <h4 className="font-extrabold text-sm text-slate-900">
+                Archived Daily Z-Report Closings ({filteredDrawerClosings.length}
+                {archiveDateFilter ? ` of ${drawerClosings.length}` : ''})
+              </h4>
+              <span className="text-[11px] text-slate-500">
+                Permanently saved in cloud database — view, load, or print any past date anytime
+              </span>
+            </div>
+            <div className="flex items-center gap-2">
+              <input
+                type="date"
+                value={archiveDateFilter}
+                onChange={(e) => setArchiveDateFilter(e.target.value)}
+                title="Filter archived Z-Reports by date"
+                className="text-xs font-mono-code font-bold text-slate-800 bg-white px-2.5 py-1 rounded-lg border border-slate-300 focus:outline-none focus:ring-2 focus:ring-emerald-500"
+              />
+              {archiveDateFilter && (
+                <button
+                  type="button"
+                  onClick={() => setArchiveDateFilter('')}
+                  className="px-2.5 py-1 rounded-lg bg-slate-200 hover:bg-slate-300 text-slate-700 text-xs font-bold cursor-pointer"
+                >
+                  Show All
+                </button>
+              )}
+            </div>
           </div>
           <div className="overflow-x-auto">
             <table className="w-full text-left text-xs">
               <thead className="bg-slate-50 border-b border-slate-200 text-slate-600 font-bold uppercase">
                 <tr>
-                  <th className="py-2.5 px-4">Date</th>
-                  <th className="py-2.5 px-4 text-right">Float</th>
-                  <th className="py-2.5 px-4 text-right">Cash Sales</th>
-                  <th className="py-2.5 px-4 text-right">In / Out</th>
-                  <th className="py-2.5 px-4 text-right">Expected</th>
-                  <th className="py-2.5 px-4 text-right">Counted</th>
-                  <th className="py-2.5 px-4 text-right">Variance</th>
-                  <th className="py-2.5 px-4">Closed By</th>
-                  {isAdmin && onDeleteDrawerClosing && <th className="py-2.5 px-4 text-right">Action</th>}
+                  <th className="py-2.5 px-3">Date</th>
+                  <th className="py-2.5 px-3 text-right">Float</th>
+                  <th className="py-2.5 px-3 text-right">Cash Sales</th>
+                  <th className="py-2.5 px-3 text-right">In / Out</th>
+                  <th className="py-2.5 px-3 text-right">Expected</th>
+                  <th className="py-2.5 px-3 text-right">Counted</th>
+                  <th className="py-2.5 px-3 text-right">Variance</th>
+                  <th className="py-2.5 px-3">Closed By</th>
+                  <th className="py-2.5 px-3 text-right">Action</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-200 font-mono-code">
-                {drawerClosings.map((c) => (
-                  <tr key={c.id} className="hover:bg-slate-50">
-                    <td className="py-2.5 px-4 font-bold text-slate-900">{c.closingDate}</td>
-                    <td className="py-2.5 px-4 text-right">₹{Number(c.openingFloat).toFixed(2)}</td>
-                    <td className="py-2.5 px-4 text-right text-emerald-700 font-bold">
-                      ₹{Number(c.cashSales).toFixed(2)}
+                {filteredDrawerClosings.length === 0 ? (
+                  <tr>
+                    <td colSpan={9} className="py-6 text-center text-slate-400 font-sans">
+                      No archived Z-Report found for {archiveDateFilter}.
                     </td>
-                    <td className="py-2.5 px-4 text-right text-[11px]">
-                      <span className="text-emerald-700">+₹{Number(c.cashInflows || 0).toFixed(0)}</span>
-                      {' / '}
-                      <span className="text-rose-600">-₹{Number(c.cashOutflows || 0).toFixed(0)}</span>
-                    </td>
-                    <td className="py-2.5 px-4 text-right font-bold">
-                      ₹{Number(c.expectedCash).toFixed(2)}
-                    </td>
-                    <td className="py-2.5 px-4 text-right font-black text-slate-900">
-                      ₹{Number(c.actualCountedCash).toFixed(2)}
-                    </td>
-                    <td
-                      className={`py-2.5 px-4 text-right font-bold ${
-                        Number(c.variance) === 0
-                          ? 'text-emerald-700'
-                          : Number(c.variance) > 0
-                          ? 'text-blue-700'
-                          : 'text-rose-600'
-                      }`}
-                    >
-                      {Number(c.variance) >= 0
-                        ? `+₹${Number(c.variance).toFixed(2)}`
-                        : `-₹${Math.abs(Number(c.variance)).toFixed(2)}`}
-                    </td>
-                    <td className="py-2.5 px-4 font-sans text-slate-700">
-                      {c.closedBy}
-                      {c.remarks ? (
-                        <span className="block text-[10px] text-slate-400 truncate max-w-[180px]">
-                          {c.remarks}
-                        </span>
-                      ) : null}
-                    </td>
-                    {isAdmin && onDeleteDrawerClosing && (
-                      <td className="py-2.5 px-4 text-right">
-                        <button
-                          type="button"
-                          onClick={() => onDeleteDrawerClosing(c.id)}
-                          className="p-1 text-rose-600 hover:bg-rose-50 rounded cursor-pointer"
-                          title="Delete Z-Report snapshot"
-                        >
-                          <Trash2 className="w-3.5 h-3.5" />
-                        </button>
-                      </td>
-                    )}
                   </tr>
-                ))}
+                ) : (
+                  filteredDrawerClosings.map((c) => {
+                    const r = resolveArchivedClosing(c);
+                    return (
+                      <tr key={c.id} className="hover:bg-slate-50">
+                        <td className="py-2.5 px-3 font-bold text-slate-900">
+                          <div>{c.closingDate}</div>
+                          {r.closedAt && (
+                            <div className="text-[10px] font-normal text-slate-400">
+                              {r.closedAt.replace('T', ' ').slice(0, 16)}
+                            </div>
+                          )}
+                        </td>
+                        <td className="py-2.5 px-3 text-right">₹{r.openingFloat.toFixed(2)}</td>
+                        <td className="py-2.5 px-3 text-right text-emerald-700 font-bold">
+                          ₹{r.cashSales.toFixed(2)}
+                        </td>
+                        <td className="py-2.5 px-3 text-right text-[11px] whitespace-nowrap">
+                          <span className="text-emerald-700">+₹{r.cashInflows.toFixed(2)}</span>
+                          {' / '}
+                          <span className="text-rose-600">-₹{r.cashOutflows.toFixed(2)}</span>
+                        </td>
+                        <td className="py-2.5 px-3 text-right font-bold">
+                          ₹{r.expectedCash.toFixed(2)}
+                        </td>
+                        <td className="py-2.5 px-3 text-right font-black text-slate-900">
+                          ₹{r.countedCash.toFixed(2)}
+                        </td>
+                        <td
+                          className={`py-2.5 px-3 text-right font-bold ${
+                            r.variance === 0
+                              ? 'text-emerald-700'
+                              : r.variance > 0
+                              ? 'text-blue-700'
+                              : 'text-rose-600'
+                          }`}
+                        >
+                          {r.variance >= 0
+                            ? `+₹${r.variance.toFixed(2)}`
+                            : `-₹${Math.abs(r.variance).toFixed(2)}`}
+                        </td>
+                        <td className="py-2.5 px-3 font-sans text-slate-700">
+                          {r.closedBy}
+                          {r.notes ? (
+                            <span className="block text-[10px] text-slate-400 truncate max-w-[160px]">
+                              {r.notes}
+                            </span>
+                          ) : null}
+                        </td>
+                        <td className="py-2.5 px-3 text-right">
+                          <div className="inline-flex items-center gap-1 font-sans">
+                            <button
+                              type="button"
+                              onClick={() => setViewingClosing(c)}
+                              className="px-2 py-1 rounded-md bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border border-emerald-200 text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer"
+                              title="View full saved Z-Report snapshot"
+                            >
+                              <Eye className="w-3 h-3" />
+                              <span>View</span>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handleLoadArchivedClosing(c)}
+                              className="px-2 py-1 rounded-md bg-slate-100 hover:bg-slate-200 text-slate-700 border border-slate-200 text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer"
+                              title="Load this saved Z-Report into the Cash Register above"
+                            >
+                              <RotateCcw className="w-3 h-3" />
+                              <span>Load</span>
+                            </button>
+                            {isAdmin && onDeleteDrawerClosing && (
+                              <button
+                                type="button"
+                                onClick={() => onDeleteDrawerClosing(c.id)}
+                                className="p-1 text-rose-600 hover:bg-rose-50 rounded cursor-pointer"
+                                title="Delete Z-Report snapshot"
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                              </button>
+                            )}
+                          </div>
+                        </td>
+                      </tr>
+                    );
+                  })
+                )}
               </tbody>
             </table>
           </div>
@@ -942,6 +1113,134 @@ export const CashDrawerSummary: React.FC<CashDrawerSummaryProps> = ({
           </div>
         </div>
       )}
+      {/* Archived Snapshot View Modal */}
+      {viewingClosing && (() => {
+        const snap = resolveArchivedClosing(viewingClosing);
+        return (
+          <div className="fixed inset-0 z-50 bg-slate-950/80 backdrop-blur-sm flex items-center justify-center p-4">
+            <div className="bg-white rounded-2xl max-w-xl w-full shadow-2xl border border-slate-200 overflow-hidden flex flex-col max-h-[92vh]">
+              <div className="px-6 py-4 bg-slate-900 text-white flex items-center justify-between">
+                <div className="flex items-center gap-2">
+                  <FileText className="w-5 h-5 text-emerald-400" />
+                  <h3 className="font-bold text-sm">
+                    Archived Z-Report Snapshot · {viewingClosing.closingDate}
+                  </h3>
+                </div>
+                <button
+                  onClick={() => setViewingClosing(null)}
+                  className="text-slate-400 hover:text-white cursor-pointer"
+                >
+                  <X className="w-5 h-5" />
+                </button>
+              </div>
+
+              <div className="p-6 overflow-y-auto bg-slate-50 flex-1">
+                <div className="bg-white p-5 rounded-xl border border-slate-300 shadow-sm font-mono-code text-xs space-y-4">
+                  <div className="text-center pb-3 border-b border-slate-300">
+                    <h4 className="font-extrabold text-sm uppercase text-slate-900">
+                      {society.name}
+                    </h4>
+                    <p className="text-[11px] text-slate-600">
+                      Closed By: {snap.closedBy}
+                      {snap.closedAt ? ` · Saved: ${snap.closedAt.replace('T', ' ').slice(0, 16)}` : ''}
+                    </p>
+                  </div>
+
+                  <div className="space-y-1.5">
+                    <div className="flex justify-between">
+                      <span className="text-slate-600">Opening Cash Float:</span>
+                      <span className="font-bold">₹{snap.openingFloat.toFixed(2)}</span>
+                    </div>
+                    <div className="flex justify-between">
+                      <span className="text-slate-600">(+) Cash Sales:</span>
+                      <span className="font-bold text-emerald-700">₹{snap.cashSales.toFixed(2)}</span>
+                    </div>
+                    <div className="flex justify-between">
+                      <span className="text-slate-600">(+) Cash Inflows:</span>
+                      <span className="font-bold text-emerald-700">+₹{snap.cashInflows.toFixed(2)}</span>
+                    </div>
+                    <div className="flex justify-between">
+                      <span className="text-slate-600">(-) Cash Outflows:</span>
+                      <span className="font-bold text-rose-600">-₹{snap.cashOutflows.toFixed(2)}</span>
+                    </div>
+                    <div className="flex justify-between border-t border-slate-200 pt-1">
+                      <span className="font-semibold text-slate-800">Cash Should Be Available in Drawer:</span>
+                      <span className="font-bold text-emerald-800">₹{snap.expectedCash.toFixed(2)}</span>
+                    </div>
+                    <div className="flex justify-between">
+                      <span className="font-semibold text-slate-800">Actual Cash Counted:</span>
+                      <span className="font-extrabold text-slate-900">₹{snap.countedCash.toFixed(2)}</span>
+                    </div>
+                    <div className="flex justify-between font-bold border-t border-slate-200 pt-1">
+                      <span>Expected vs Counted Variance:</span>
+                      <span
+                        className={
+                          snap.variance === 0
+                            ? 'text-emerald-700'
+                            : snap.variance > 0
+                            ? 'text-blue-700'
+                            : 'text-rose-600'
+                        }
+                      >
+                        {snap.variance >= 0
+                          ? `+₹${snap.variance.toFixed(2)}`
+                          : `-₹${Math.abs(snap.variance).toFixed(2)}`}{' '}
+                        ({snap.variance === 0 ? 'Balanced' : snap.variance > 0 ? 'Excess' : 'Shortage'})
+                      </span>
+                    </div>
+                  </div>
+
+                  <div className="border-t border-slate-200 pt-3">
+                    <div className="font-bold text-[11px] text-slate-700 uppercase mb-1.5">
+                      Saved Note &amp; Coin Denominations:
+                    </div>
+                    <div className="grid grid-cols-3 gap-1.5 text-[11px]">
+                      {DENOMINATIONS.map((d) => {
+                        const qty = Number(snap.denominations[String(d)] ?? 0) || 0;
+                        return (
+                          <div
+                            key={d}
+                            className={`flex justify-between px-2 py-1 rounded border ${
+                              qty > 0
+                                ? 'bg-emerald-50 border-emerald-200 text-slate-900 font-bold'
+                                : 'bg-slate-50 border-slate-200 text-slate-400'
+                            }`}
+                          >
+                            <span>₹{d} × {qty}</span>
+                            <span>₹{(d * qty).toLocaleString('en-IN')}</span>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </div>
+
+                  {snap.notes && (
+                    <div className="border-t border-slate-200 pt-2 text-[11px] text-slate-600 font-sans">
+                      <strong>Remarks:</strong> {snap.notes}
+                    </div>
+                  )}
+                </div>
+              </div>
+
+              <div className="p-4 bg-slate-100 border-t border-slate-200 flex items-center justify-between">
+                <button
+                  onClick={() => setViewingClosing(null)}
+                  className="px-3.5 py-2 text-xs font-semibold text-slate-600 hover:text-slate-800 cursor-pointer"
+                >
+                  Close
+                </button>
+                <button
+                  onClick={() => handleLoadArchivedClosing(viewingClosing)}
+                  className="px-4 py-2 bg-emerald-600 hover:bg-emerald-500 text-white rounded-lg text-xs font-bold flex items-center gap-1.5 shadow cursor-pointer"
+                >
+                  <RotateCcw className="w-3.5 h-3.5" />
+                  <span>Load into Register to Print</span>
+                </button>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
     </div>
   );
 };

@@ -741,12 +741,35 @@ export default function App() {
         const data = await res.json();
         const saved: DailyDrawerClosing = data?.closing;
         if (saved) {
-          setDrawerClosings((prev) => [saved, ...prev.filter((c) => c.closingDate !== saved.closingDate)]);
+          setDrawerClosings((prev) => [saved, ...prev.filter((c) => c.id !== saved.id)]);
         }
         notifyOtherWindows('DRAWER_CLOSING_SAVED', false);
         return true;
       } catch (e) {
         console.error('Failed to save drawer closing:', e);
+        return false;
+      }
+    },
+    [notifyOtherWindows, ensureCloudStorageActive, checkCloudStorageStatus]
+  );
+
+  const handleDeleteDrawerClosing = useCallback(
+    async (id: string): Promise<boolean> => {
+      if (!ensureCloudStorageActive()) return false;
+      try {
+        const res = await authFetch(`/api/drawer-closings/${encodeURIComponent(id)}`, {
+          method: 'DELETE',
+        });
+        if (res.status === 503) {
+          checkCloudStorageStatus(false);
+          return false;
+        }
+        if (!res.ok) return false;
+        setDrawerClosings((prev) => prev.filter((c) => c.id !== id));
+        notifyOtherWindows('DRAWER_CLOSING_DELETED', false);
+        return true;
+      } catch (e) {
+        console.error('Failed to delete drawer closing:', e);
         return false;
       }
     },
@@ -2501,6 +2524,8 @@ export default function App() {
               adminSettings={adminSettings}
               currentCashierName={society.cashierName}
               onSaveDrawerClosing={handleSaveDrawerClosing}
+              onDeleteDrawerClosing={isAdmin ? handleDeleteDrawerClosing : undefined}
+              isAdmin={isAdmin}
             />
           )}
 
