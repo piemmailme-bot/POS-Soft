@@ -1,10 +1,10 @@
-import {
+import type {
   AccountLedgerVoucher,
   PartyAccount,
   PurchaseTransaction,
   ReturnNote,
   SupplierCategory,
-} from '../types';
+} from '../types.ts';
 
 export const SUPPLIER_CATEGORIES: SupplierCategory[] = [
   'Manufacturer',

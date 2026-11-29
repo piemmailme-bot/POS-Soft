@@ -19,7 +19,7 @@ import {
   TextRun,
   WidthType,
 } from 'docx';
-import { getGuideScreenshotBuffer, GuideScreenshotKey } from './userGuideScreenshots.ts';
+import { getGuideScreenshotBuffer, type GuideScreenshotKey } from './userGuideScreenshots.ts';
 
 const COLOR_DARK = '0F172A';
 const COLOR_ACCENT = '059669';
@@ -39,7 +39,7 @@ interface IndexEntry {
 }
 
 const INDEX_ENTRIES: IndexEntry[] = [
-  { secNo: '01', group: 'Access & Security', title: 'Sign-In Portal, User Roles & Self-Service Reset Password', bookmarkId: 'sec_01', roleAccess: 'All Staff' },
+  { secNo: '01', group: 'Access & Security', title: 'Sign-In Portal (Google Verification), User Roles & Reset Password', bookmarkId: 'sec_01', roleAccess: 'All Staff' },
   { secNo: '02', group: 'Navigation', title: 'Top Action Bar, Right Control Menu & 30-Min Idle Countdown', bookmarkId: 'sec_02', roleAccess: 'All Staff' },
   { secNo: '03', group: 'Top Bar · POS', title: 'Smart POS & Billing Terminal + Scan QR / Barcode Modal', bookmarkId: 'sec_03', roleAccess: 'All Cashiers' },
   { secNo: '04', group: 'Inventory & Barcodes', title: 'Product & Stock Catalog (Tabs, Filters & Every Row Button)', bookmarkId: 'sec_04', roleAccess: 'All Staff' },
@@ -426,7 +426,7 @@ export async function buildUserGuideBuffer(): Promise<Buffer> {
                       bodyPara('Village: Berachampa, Dist. North 24 Parganas, West Bengal', 'Society Address: '),
                       bodyPara('18/24pgs(n) dt. 15/10/1976  |  GSTIN: 19AAAAD9763A1ZS', 'Registration & GST: '),
                       bodyPara('Every Top Bar Button, Every Right Control Menu Item, All 18 Arrow-Marked Window Screenshots, and Every Inside Button / Popup View Explained in Full Detail', 'Manual Coverage: '),
-                      bodyPara('PostgreSQL Cloud Database with Real-Time Sync, Role-Based Access, 30-Min Idle Auto-Logout & Daily Snapshots', 'Platform Architecture: '),
+                      bodyPara('PostgreSQL Cloud Database (Supabase) with 2-Step Google + Staff Verification, Role-Based Access, 30-Min Idle Auto-Logout & Daily Snapshots', 'Platform Architecture: '),
                     ],
                   }),
                 ],
@@ -459,31 +459,45 @@ export async function buildUserGuideBuffer(): Promise<Buffer> {
           buildClickableIndexTable(),
 
           // =========================================================================
-          // CHAPTER 01: SIGN-IN PORTAL & RESET PASSWORD
+          // CHAPTER 01: SIGN-IN PORTAL (2-STEP GOOGLE + CREDENTIALS) & RESET PASSWORD
           // =========================================================================
           new Paragraph({ children: [new PageBreak()] }),
-          heading1('01. Sign-In Portal, User Roles & Self-Service Reset Password', 'sec_01'),
-          calloutBox('Menu Path & Access', 'Opens automatically before login (all users). Also accessible anytime inside the app via Control Menu → System & Security → Reset Password.', 'green'),
-          ...screenshotFigure('01_login_portal', 1, 'Sign-In Portal with Cashier / Admin Switch, Reset Password & User Guide Download', [
-            ['Arrow 1', 'Portal Switcher — toggles between Cashier / Staff Portal and Administrator Portal.'],
-            ['Arrow 2', 'Credentials Form — Staff Login ID / Email & Password input fields + Sign In button.'],
-            ['Arrow 3', 'Reset Password Button — opens the Self-Service Reset Password modal (see Figure 2 below).'],
-            ['Arrow 4', 'User Guide (.docx) Link — downloads this complete Word manual even before logging in.'],
+          heading1('01. Sign-In Portal (Google Verification), User Roles & Reset Password', 'sec_01'),
+          calloutBox(
+            '2-Step Security Gate & Menu Access',
+            'Opens automatically before login. Staff must first complete Step 1 ("Continue with Google" using a strictly allowlisted Gmail account configured in ALLOWED_LOGIN_EMAILS), which unlocks Step 2 (Cashier/Admin ID & Password). Unauthorized Gmail accounts are blocked immediately with a red alert banner and helpline contact (7602496460). Reset Password is also accessible anytime after login via Control Menu → System & Security → Reset Password.',
+            'green'
+          ),
+          ...screenshotFigure('01_login_portal', 1, '2-Step Sign-In Portal with Portal Switcher, Supabase Google Verification, Credentials & User Guide', [
+            ['Arrow 1', 'Portal Switcher (Cashier / Admin) — toggles between Cashier / Staff Register Sign-In and Administrator Portal.'],
+            ['Arrow 2', 'Step 1 · Authorized Google Account ("Continue with Google") — verifies your Gmail identity via Supabase OAuth before Step 2 can unlock.'],
+            ['Arrow 3', 'Step 2 · Cashier / Admin Credentials & Unlock Button — Staff/Admin Login ID, Password/PIN, Remember Autofill checkbox, and the Unlock Register button (remains locked until Step 1 Google verification succeeds).'],
+            ['Arrow 4', 'Reset Password Button — opens the Self-Service Reset Password modal (see Figure 2 below).'],
+            ['Arrow 5', 'User Guide (.docx) Link — downloads this complete Word manual anytime before signing in, beside Support (7602496460).'],
           ]),
           heading2('1.1 Every Button Inside the Sign-In Window (What Opens When You Click)'),
           dataTable(
             ['Button / Control', 'What Opens / Happens When Clicked'],
             [
-              ['Cashier / Staff Portal Tab', 'Switches the form to standard Cashier / Senior Cashier / Society Manager sign-in with staff selector dropdown and counter assignment.'],
-              ['Administrator Portal Tab', 'Switches the form to System Admin sign-in (requires Admin Login ID / Email and Administrator Password).'],
-              ['Eye Icon (Show/Hide Password)', 'Temporarily reveals or masks the typed password characters so staff can check for typos.'],
-              ['Sign In / Unlock Register', 'Verifies credentials against the Cloud Database, creates a secure session token, loads all live cooperative tables, and opens the Smart POS workspace.'],
+              ['Cashier / Admin Portal Tabs', 'Switches between Counter Staff Sign-In ("Open POS Register") and System Administrator Portal ("Administrator Login") and remembers your last used Login ID per mode.'],
+              ['Continue with Google (Step 1)', 'Redirects (or opens a secure browser tab when previewed inside an embedded frame) to Google Sign-In via Supabase Auth. Automatically checks your signed-in Gmail against the server-side ALLOWED_LOGIN_EMAILS allowlist and unlocks Step 2 upon approval.'],
+              ['Switch Button (Green Verified Chip)', 'Appears beside your verified Gmail address after Step 1 passes; signs out of the current Google session so another authorized staff member can verify their Google account.'],
+              ['Try Another Google Account / Connect 7602496460', 'Shown inside the red "Restricted Google Account Access" alert if an unauthorized Gmail attempts to log in; clears the rejected session and lets you pick an authorized Gmail or dial support (7602496460).'],
+              ['Cashier ID / Administrator ID & Password / PIN', 'Step 2 credential inputs. Type your assigned Staff Code / Login ID (e.g., subrata, priya, admin) and Password/PIN.'],
+              ['Eye Icon (Show/Hide Password)', 'Temporarily reveals or masks typed password characters so staff can check for typos.'],
+              ['Remember Login ID & Password Checkbox', 'When ticked, securely saves your Login ID and Password locally per mode/staff member for quick 1-click autofill on this counter terminal.'],
+              ['Unlock Register & Start Billing / Unlock Administrator Console', 'Locked ("Continue with Google Above to Unlock") until Step 1 shows Verified. Once unlocked, validates both your live Google token and your Staff ID/Password on the server, creates a session token, and opens the Smart POS workspace.'],
+              ['Active Cashier Staff Cards / Autofill Login (Admin)', 'Quick-fill tiles beneath the Cashier form (or the "Autofill Login" button in Admin mode) populate your Login ID, Counter, and saved Password in a single click.'],
               ['Reset Password Link', 'Opens the "Reset Existing Password" modal (Figure 2 below) to update any Cashier or Admin password after verifying the current password.'],
               ['User Guide (.docx) Link', 'Immediately downloads Deganga_CADPFSCS_User_Guide.docx to your computer.'],
             ],
-            [28, 72]
+            [30, 70]
           ),
-          heading2('1.2 Role-Based Access Control (RBAC) — Who Sees Which Menu Items'),
+          heading2('1.2 Authorized Google Email Access & Role-Based Access Control (RBAC)'),
+          bodyPara(
+            'Access to the Sign-In portal is protected by a server-enforced Gmail allowlist (ALLOWED_LOGIN_EMAILS, pre-configured with Society/Developer emails such as piemmailme@gmail.com and cadpfscsltd@gmail.com). To grant access to additional Gmail accounts on the live site, the System Admin updates ALLOWED_LOGIN_EMAILS (comma-separated, under both Production and Preview scopes) in Vercel Project Settings → Environment Variables and triggers a redeploy.',
+            'Authorized Google Email Gate: '
+          ),
           dataTable(
             ['User Role', 'Visible Control Menu Sections & Permissions'],
             [
@@ -1047,6 +1061,8 @@ export async function buildUserGuideBuffer(): Promise<Buffer> {
           dataTable(
             ['Issue / Question', 'Cause & Instant Solution'],
             [
+              ['"Restricted Google Account Access — Not Authorized" appears at Sign-In', 'The Gmail chosen in Step 1 is not on the server allowlist (ALLOWED_LOGIN_EMAILS). Click "Try Another Google Account" and sign in with an authorized society email, or contact Admin/Support (7602496460) to add that email to ALLOWED_LOGIN_EMAILS in Vercel Environment Variables.'],
+              ['"Continue with Google Above to Unlock" button stays locked / greyed out', 'Complete Step 1 by clicking "Continue with Google" first. If Google Sign-In opens in a new browser tab, finish picking your Gmail there and switch back — Step 2 unlocks automatically once verified.'],
               ['Save button is disabled in Add Product / Restock modal', 'Check the amber "Fill required (or NA)" banner right above the Save button. Either fill the listed field or click its "NA" button — Save unlocks immediately.'],
               ['Session logged out automatically', 'Built-in 30-minute inactivity security lock triggered when the bottom-right countdown reached 00:00. Sign back in normally — all saved data is safe in the Cloud Database.'],
               ['Cash Drawer shows ₹0 in all denomination boxes', 'By design, Opening Float and Note/Coin boxes always start at ₹0 until the cashier types physical cash counts.'],

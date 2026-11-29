@@ -556,7 +556,7 @@ export const CashierLogin: React.FC<CashierLoginProps> = ({
   };
 
   return (
-    <div className="min-h-screen bg-gradient-to-br from-slate-950 via-slate-900 to-blue-950 flex items-center justify-center p-2.5 sm:p-4">
+    <div className="min-h-screen bg-gradient-to-br from-black via-neutral-950 to-zinc-900 flex items-center justify-center p-2.5 sm:p-4">
       <div className="w-full max-w-[490px]">
         {/* Compact Cooperative Brand Header */}
         <div className="flex items-center justify-center gap-3 mb-3">
@@ -570,49 +570,49 @@ export const CashierLogin: React.FC<CashierLoginProps> = ({
                 className="w-full h-full object-cover object-center scale-[1.07]"
               />
             ) : (
-              <Store className="w-6 h-6 text-blue-300" />
+              <Store className="w-6 h-6 text-neutral-300" />
             )}
           </div>
           <div className="text-left">
             <h1 className="text-lg sm:text-xl font-black text-white tracking-tight leading-tight">
               {society.name}
             </h1>
-            <p className="text-[11px] text-blue-300 font-semibold leading-snug">
+            <p className="text-[11px] text-neutral-300 font-semibold leading-snug">
               Village : Berachampa · Dist. North 24 Parganas
             </p>
           </div>
         </div>
 
         {/* Login Card */}
-        <div className="bg-white rounded-2xl shadow-2xl border border-slate-200 overflow-hidden">
+        <div className="bg-white rounded-2xl shadow-2xl border border-neutral-200 overflow-hidden">
           {/* Header styling */}
           {loginMode === 'admin' ? (
-            <div className="bg-slate-900 text-white px-5 py-2.5 flex items-center justify-between border-b border-slate-800">
+            <div className="bg-black text-white px-5 py-2.5 flex items-center justify-between border-b border-neutral-800">
               <div className="flex items-center gap-2">
                 <ShieldAlert className="w-4 h-4 text-amber-400" />
                 <div>
                   <h3 className="font-bold text-xs sm:text-sm text-white leading-tight">Administrator Portal</h3>
-                  <p className="text-[10px] text-slate-400 leading-tight">
+                  <p className="text-[10px] text-neutral-400 leading-tight">
                     Cashier registry &amp; security management
                   </p>
                 </div>
               </div>
-              <span className="text-[10px] font-bold uppercase tracking-wider bg-slate-800 px-2 py-0.5 rounded text-amber-300 border border-amber-500/30">
+              <span className="text-[10px] font-bold uppercase tracking-wider bg-neutral-900 px-2 py-0.5 rounded text-amber-300 border border-amber-500/30">
                 Admin
               </span>
             </div>
           ) : (
-            <div className="bg-blue-800 text-white px-5 py-2.5 flex items-center justify-between border-b border-blue-900">
+            <div className="bg-black text-white px-5 py-2.5 flex items-center justify-between border-b border-neutral-800">
               <div className="flex items-center gap-2">
-                <Store className="w-4 h-4 text-blue-200" />
+                <Store className="w-4 h-4 text-neutral-300" />
                 <div>
                   <h3 className="font-bold text-xs sm:text-sm text-white leading-tight">Cashier Staff Sign In</h3>
-                  <p className="text-[10px] text-blue-200 leading-tight">
+                  <p className="text-[10px] text-neutral-400 leading-tight">
                     Point of Sale &amp; Billing Register
                   </p>
                 </div>
               </div>
-              <span className="text-[10px] font-bold uppercase tracking-wider bg-blue-900/80 px-2 py-0.5 rounded text-blue-200 border border-blue-700/50">
+              <span className="text-[10px] font-bold uppercase tracking-wider bg-neutral-900 px-2 py-0.5 rounded text-neutral-200 border border-neutral-700">
                 Counter Staff
               </span>
             </div>
@@ -620,14 +620,14 @@ export const CashierLogin: React.FC<CashierLoginProps> = ({
 
           {/* Mode Tabs */}
           <div className="px-5 pt-3">
-            <div className="grid grid-cols-2 gap-1 p-1 bg-slate-100 rounded-xl border border-slate-200 text-xs font-bold">
+            <div className="grid grid-cols-2 gap-1 p-1 bg-neutral-100 rounded-xl border border-neutral-200 text-xs font-bold">
               <button
                 type="button"
                 onClick={() => switchMode('cashier')}
                 className={`py-1.5 px-2 rounded-lg transition-all cursor-pointer flex items-center justify-center gap-1.5 ${
                   loginMode === 'cashier'
-                    ? 'bg-blue-600 text-white shadow-sm'
-                    : 'text-slate-600 hover:text-slate-900'
+                    ? 'bg-black text-white shadow-sm'
+                    : 'text-neutral-600 hover:text-black'
                 }`}
               >
                 <Store className="w-3.5 h-3.5" />
@@ -638,8 +638,8 @@ export const CashierLogin: React.FC<CashierLoginProps> = ({
                 onClick={() => switchMode('admin')}
                 className={`py-1.5 px-2 rounded-lg transition-all cursor-pointer flex items-center justify-center gap-1.5 ${
                   loginMode === 'admin'
-                    ? 'bg-slate-900 text-white shadow-sm'
-                    : 'text-slate-600 hover:text-slate-900'
+                    ? 'bg-black text-white shadow-sm'
+                    : 'text-neutral-600 hover:text-black'
                 }`}
               >
                 <ShieldAlert className="w-3.5 h-3.5 text-amber-400" />
@@ -732,7 +732,7 @@ export const CashierLogin: React.FC<CashierLoginProps> = ({
                         <button
                           type="button"
                           onClick={() => handleCopyValue('callback', supabaseSetupHint.callbackUrl)}
-                          className="text-[10px] font-bold text-blue-700 hover:text-blue-900 flex items-center gap-0.5 flex-shrink-0 cursor-pointer"
+                          className="text-[10px] font-bold text-neutral-900 hover:text-black flex items-center gap-0.5 flex-shrink-0 cursor-pointer"
                         >
                           {copiedField === 'callback' ? <Check className="w-3 h-3 text-emerald-600" /> : <Copy className="w-3 h-3" />}
                           <span>{copiedField === 'callback' ? 'Copied' : 'Copy'}</span>
@@ -754,7 +754,7 @@ export const CashierLogin: React.FC<CashierLoginProps> = ({
                       href={`https://supabase.com/dashboard/project/${supabaseSetupHint.projectRef}/auth/providers`}
                       target="_blank"
                       rel="noopener noreferrer"
-                      className="inline-flex items-center gap-1 text-[11px] font-bold text-blue-800 bg-white border border-amber-300 hover:bg-amber-100 px-2.5 py-1 rounded-lg"
+                      className="inline-flex items-center gap-1 text-[11px] font-bold text-neutral-900 bg-white border border-amber-300 hover:bg-amber-100 px-2.5 py-1 rounded-lg"
                     >
                       <span>Open Supabase Providers</span>
                       <ExternalLink className="w-3 h-3" />
@@ -765,7 +765,7 @@ export const CashierLogin: React.FC<CashierLoginProps> = ({
                   <button
                     type="button"
                     onClick={handleGoogleSignIn}
-                    className="inline-flex items-center gap-1 text-[11px] font-bold text-white bg-blue-600 hover:bg-blue-700 px-2.5 py-1 rounded-lg cursor-pointer"
+                    className="inline-flex items-center gap-1 text-[11px] font-bold text-white bg-black hover:bg-neutral-800 px-2.5 py-1 rounded-lg cursor-pointer"
                   >
                     <RefreshCw className="w-3 h-3" />
                     <span>Recheck &amp; Continue</span>
@@ -868,11 +868,11 @@ export const CashierLogin: React.FC<CashierLoginProps> = ({
                   type="button"
                   onClick={handleGoogleSignIn}
                   disabled={isGoogleChecking}
-                  className="w-full py-2.5 px-3.5 rounded-xl bg-white hover:bg-slate-50 active:scale-[0.99] border-2 border-slate-300 hover:border-blue-500 text-slate-800 font-bold text-xs sm:text-sm flex items-center justify-center gap-2.5 shadow-sm transition-all cursor-pointer disabled:opacity-60"
+                  className="w-full py-2.5 px-3.5 rounded-xl bg-white hover:bg-neutral-50 active:scale-[0.99] border-2 border-neutral-300 hover:border-black text-neutral-900 font-bold text-xs sm:text-sm flex items-center justify-center gap-2.5 shadow-sm transition-all cursor-pointer disabled:opacity-60"
                 >
                   {isGoogleChecking ? (
                     <>
-                      <span className="w-4 h-4 border-2 border-blue-600 border-t-transparent rounded-full animate-spin" />
+                      <span className="w-4 h-4 border-2 border-black border-t-transparent rounded-full animate-spin" />
                       <span>Verifying Google Account...</span>
                     </>
                   ) : (
@@ -916,7 +916,7 @@ export const CashierLogin: React.FC<CashierLoginProps> = ({
                     value={loginId}
                     onChange={(e) => setLoginId(e.target.value)}
                     placeholder={loginMode === 'admin' ? 'e.g. admin' : 'e.g. subrata or priya'}
-                    className="w-full pl-9 pr-3 py-2 text-xs sm:text-sm bg-slate-50 border border-slate-300 rounded-xl focus:bg-white focus:outline-none focus:ring-2 focus:ring-blue-500 font-medium"
+                    className="w-full pl-9 pr-3 py-2 text-xs sm:text-sm bg-neutral-50 border border-neutral-300 rounded-xl focus:bg-white focus:outline-none focus:ring-2 focus:ring-black font-medium"
                     required
                   />
                 </div>
@@ -936,7 +936,7 @@ export const CashierLogin: React.FC<CashierLoginProps> = ({
                   <button
                     type="button"
                     onClick={() => setIsResetModalOpen(true)}
-                    className="text-[11px] font-bold text-blue-700 hover:text-blue-900 hover:underline flex items-center gap-1 cursor-pointer"
+                    className="text-[11px] font-bold text-neutral-900 hover:text-black hover:underline flex items-center gap-1 cursor-pointer"
                   >
                     <KeyRound className="w-3 h-3" />
                     <span>Reset Password</span>
@@ -956,7 +956,7 @@ export const CashierLogin: React.FC<CashierLoginProps> = ({
                         ? 'Enter admin password...'
                         : 'Enter your cashier PIN...'
                     }
-                    className="w-full pl-9 pr-9 py-2 text-xs sm:text-sm bg-slate-50 border border-slate-300 rounded-xl focus:bg-white focus:outline-none focus:ring-2 focus:ring-blue-500 font-mono-code"
+                    className="w-full pl-9 pr-9 py-2 text-xs sm:text-sm bg-neutral-50 border border-neutral-300 rounded-xl focus:bg-white focus:outline-none focus:ring-2 focus:ring-black font-mono-code"
                     required
                   />
                   <button
@@ -986,7 +986,7 @@ export const CashierLogin: React.FC<CashierLoginProps> = ({
                       }
                     }
                   }}
-                  className="w-3.5 h-3.5 rounded border-slate-300 text-blue-600 focus:ring-blue-500"
+                  className="w-3.5 h-3.5 rounded border-neutral-400 text-black accent-black focus:ring-black"
                 />
                 <span>Remember Login ID &amp; Password (auto-fill)</span>
               </label>
@@ -997,10 +997,8 @@ export const CashierLogin: React.FC<CashierLoginProps> = ({
                 disabled={isLoading || !verifiedGoogle}
                 className={`w-full py-2.5 active:scale-[0.99] text-white font-bold text-sm rounded-xl flex items-center justify-center gap-2 shadow-lg transition-all ${
                   !verifiedGoogle
-                    ? 'bg-slate-400 cursor-not-allowed shadow-none'
-                    : loginMode === 'admin'
-                    ? 'bg-slate-900 hover:bg-slate-800 shadow-slate-950/20 cursor-pointer'
-                    : 'bg-blue-600 hover:bg-blue-500 shadow-blue-950/20 cursor-pointer'
+                    ? 'bg-neutral-500 cursor-not-allowed shadow-none'
+                    : 'bg-black hover:bg-neutral-800 shadow-black/25 cursor-pointer'
                 }`}
               >
                 {isLoading ? (
@@ -1039,17 +1037,17 @@ export const CashierLogin: React.FC<CashierLoginProps> = ({
                       key={cashier.id}
                       type="button"
                       onClick={() => handleQuickFillCashier(cashier)}
-                      className="p-2 rounded-lg border border-slate-200 hover:border-blue-500 hover:bg-blue-50/50 flex items-center justify-between text-left transition-colors group cursor-pointer"
+                      className="p-2 rounded-lg border border-neutral-200 hover:border-black hover:bg-neutral-100/80 flex items-center justify-between text-left transition-colors group cursor-pointer"
                     >
                       <div className="min-w-0">
-                        <div className="text-[11px] font-bold text-slate-900 group-hover:text-blue-700 truncate">
+                        <div className="text-[11px] font-bold text-neutral-900 group-hover:text-black truncate">
                           {cashier.name}
                         </div>
-                        <div className="text-[10px] text-slate-500 font-mono-code truncate">
-                          ID: <strong className="text-slate-700">{cashier.loginId}</strong>
+                        <div className="text-[10px] text-neutral-500 font-mono-code truncate">
+                          ID: <strong className="text-neutral-800">{cashier.loginId}</strong>
                         </div>
                       </div>
-                      <span className="text-[9px] font-semibold text-blue-700 bg-blue-100/70 px-1.5 py-0.5 rounded flex-shrink-0 ml-1">
+                      <span className="text-[9px] font-semibold text-neutral-900 bg-neutral-200/80 px-1.5 py-0.5 rounded flex-shrink-0 ml-1">
                         {cashier.staffCode}
                       </span>
                     </button>
@@ -1092,23 +1090,23 @@ export const CashierLogin: React.FC<CashierLoginProps> = ({
           </div>
 
           {/* Footer security banner & portal links */}
-          <div className="bg-slate-50 px-5 py-2 border-t border-slate-200 flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-500">
+          <div className="bg-neutral-50 px-5 py-2 border-t border-neutral-200 flex flex-wrap items-center justify-between gap-2 text-[11px] text-neutral-600">
             <div className="flex items-center gap-3">
               <span className="flex items-center gap-1">
-                <Lock className="w-3 h-3 text-blue-600" />
+                <Lock className="w-3 h-3 text-black" />
                 <span>Restricted External Link</span>
               </span>
               <a
                 href="/api/user-guide/download"
                 download="Deganga_CADPFSCS_User_Guide.docx"
-                className="text-blue-700 hover:text-blue-900 hover:underline flex items-center gap-1 font-semibold"
+                className="text-neutral-900 hover:text-black hover:underline flex items-center gap-1 font-semibold"
                 title="Download New User Guide in Microsoft Word (.docx) format"
               >
                 <BookOpen className="w-3 h-3" />
                 <span>User Guide (.docx)</span>
               </a>
             </div>
-            <span className="text-[10px] text-slate-400 font-medium">
+            <span className="text-[10px] text-neutral-500 font-medium">
               Support: 7602497460
             </span>
           </div>

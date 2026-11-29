@@ -210,113 +210,136 @@ export const InvoiceManager: React.FC<InvoiceManagerProps> = ({
   };
 
   return (
-    <div className="w-full px-4 sm:px-6 lg:px-8 py-6 space-y-6">
+    <div className="w-full max-w-full px-3 sm:px-4 py-3.5 space-y-3.5">
       {/* Platform Header */}
-      <div className="bg-slate-900 text-white rounded-3xl p-6 shadow-xl border border-slate-800 relative overflow-hidden">
-        <div className="absolute top-0 right-0 w-64 h-64 bg-blue-500/10 rounded-full blur-3xl pointer-events-none"></div>
-        
-        <div className="flex flex-col md:flex-row md:items-center justify-between gap-6 relative z-10">
-          <div>
-            <div className="flex items-center gap-3">
-              <div className="w-12 h-12 rounded-2xl bg-blue-600 flex items-center justify-center shadow-lg shadow-blue-900/40">
-                <FileText className="w-6 h-6 text-white" />
-              </div>
-              <div>
-                <h2 className="text-2xl font-black tracking-tight">Invoice Analytics Hub</h2>
-                <p className="text-sm text-slate-400 mt-0.5">Individual transaction summary & cloud persistent invoice archive</p>
-              </div>
+      <div className="bg-slate-900 text-white rounded-2xl p-4 shadow-lg border border-slate-800 relative overflow-hidden">
+        <div className="absolute top-0 right-0 w-56 h-56 bg-blue-500/10 rounded-full blur-3xl pointer-events-none"></div>
+
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 relative z-10">
+          <div className="flex items-center gap-2.5 min-w-0">
+            <div className="w-9 h-9 rounded-xl bg-blue-600 flex items-center justify-center shadow-md shadow-blue-900/40 shrink-0">
+              <FileText className="w-4 h-4 text-white" />
+            </div>
+            <div className="min-w-0">
+              <h2 className="text-base sm:text-lg font-black tracking-tight leading-tight">Invoice Analytics Hub</h2>
+              <p className="text-[11px] text-slate-400 leading-snug truncate">
+                Individual transaction summary &amp; cloud persistent invoice archive
+              </p>
             </div>
           </div>
 
-          <div className="flex items-center gap-3">
-             <button 
-               onClick={handleRefresh}
-               disabled={isRefreshing}
-               className="px-4 py-2.5 bg-blue-600 hover:bg-blue-500 disabled:opacity-50 text-white rounded-xl text-xs font-bold flex items-center gap-2 shadow-lg shadow-blue-900/20 transition-all whitespace-nowrap shrink-0 cursor-pointer"
-             >
-               <RefreshCw className={`w-4 h-4 ${isRefreshing ? 'animate-spin' : ''}`} />
-               <span>{isRefreshing ? 'Refreshing...' : 'Refresh Cloud Data'}</span>
-             </button>
-             <button 
-               onClick={() => exportLedgerToCsv(ledger, societyName)}
-               className="px-4 py-2.5 bg-slate-800 hover:bg-slate-700 text-white rounded-xl text-xs font-bold flex items-center gap-2 border border-slate-700 transition-all"
-             >
-               <Download className="w-4 h-4" />
-               Export All Data
-             </button>
+          <div className="flex items-center gap-2 shrink-0 flex-wrap">
+            <button
+              onClick={handleRefresh}
+              disabled={isRefreshing}
+              className="px-3 py-1.5 bg-blue-600 hover:bg-blue-500 disabled:opacity-50 text-white rounded-lg text-[11px] font-bold flex items-center gap-1.5 shadow-sm transition-all whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              <RefreshCw className={`w-3.5 h-3.5 ${isRefreshing ? 'animate-spin' : ''}`} />
+              <span>{isRefreshing ? 'Refreshing...' : 'Refresh Cloud Data'}</span>
+            </button>
+            <button
+              onClick={() => exportLedgerToCsv(ledger, societyName)}
+              className="px-3 py-1.5 bg-slate-800 hover:bg-slate-700 text-white rounded-lg text-[11px] font-bold flex items-center gap-1.5 border border-slate-700 transition-all whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              <Download className="w-3.5 h-3.5" />
+              <span>Export All Data</span>
+            </button>
           </div>
         </div>
 
-        {/* Metrics Bar with CGST, SGST, Base, Discounts & Round Off breakdowns */}
-        <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-8 gap-4 mt-8 pt-6 border-t border-slate-800/50">
-          <div className="space-y-1">
-            <span className="text-[10px] font-bold text-slate-400 uppercase tracking-widest block">Turnover (Rounded)</span>
-            <div className="text-xl font-black text-white font-mono-code">₹{metrics.total.toLocaleString('en-IN', { minimumFractionDigits: 2 })}</div>
+        {/* Compact Metrics Grid — 4x2 on standard screens, 8x1 on ultra-wide (zero overlap) */}
+        <div className="grid grid-cols-2 sm:grid-cols-4 2xl:grid-cols-8 gap-2 mt-3.5 pt-3.5 border-t border-slate-800/80 relative z-10">
+          <div className="bg-slate-800/45 border border-slate-800 rounded-xl px-2.5 py-2 min-w-0">
+            <span className="text-[9px] font-bold text-slate-400 uppercase tracking-wider block truncate">Turnover (Rounded)</span>
+            <div className="text-sm font-black text-white font-mono-code tabular-nums mt-0.5 truncate">
+              ₹{metrics.total.toLocaleString('en-IN', { minimumFractionDigits: 2 })}
+            </div>
           </div>
-          <div className="space-y-1">
-            <span className="text-[10px] font-bold text-slate-400 uppercase tracking-widest block">Base (Excl. GST)</span>
-            <div className="text-xl font-black text-slate-200 font-mono-code">₹{metrics.baseTotal.toLocaleString('en-IN', { minimumFractionDigits: 2 })}</div>
+          <div className="bg-slate-800/45 border border-slate-800 rounded-xl px-2.5 py-2 min-w-0">
+            <span className="text-[9px] font-bold text-slate-400 uppercase tracking-wider block truncate">Base (Excl. GST)</span>
+            <div className="text-sm font-black text-slate-200 font-mono-code tabular-nums mt-0.5 truncate">
+              ₹{metrics.baseTotal.toLocaleString('en-IN', { minimumFractionDigits: 2 })}
+            </div>
           </div>
-          <div className="space-y-1">
-            <span className="text-[10px] font-bold text-cyan-400 uppercase tracking-widest block">CGST Collected</span>
-            <div className="text-xl font-black text-cyan-300 font-mono-code">₹{metrics.cgstTotal.toLocaleString('en-IN', { minimumFractionDigits: 2 })}</div>
+          <div className="bg-slate-800/45 border border-slate-800 rounded-xl px-2.5 py-2 min-w-0">
+            <span className="text-[9px] font-bold text-cyan-400 uppercase tracking-wider block truncate">CGST Collected</span>
+            <div className="text-sm font-black text-cyan-300 font-mono-code tabular-nums mt-0.5 truncate">
+              ₹{metrics.cgstTotal.toLocaleString('en-IN', { minimumFractionDigits: 2 })}
+            </div>
           </div>
-          <div className="space-y-1">
-            <span className="text-[10px] font-bold text-teal-400 uppercase tracking-widest block">SGST Collected</span>
-            <div className="text-xl font-black text-teal-300 font-mono-code">₹{metrics.sgstTotal.toLocaleString('en-IN', { minimumFractionDigits: 2 })}</div>
+          <div className="bg-slate-800/45 border border-slate-800 rounded-xl px-2.5 py-2 min-w-0">
+            <span className="text-[9px] font-bold text-teal-400 uppercase tracking-wider block truncate">SGST Collected</span>
+            <div className="text-sm font-black text-teal-300 font-mono-code tabular-nums mt-0.5 truncate">
+              ₹{metrics.sgstTotal.toLocaleString('en-IN', { minimumFractionDigits: 2 })}
+            </div>
           </div>
-          <div className="space-y-1">
-            <span className="text-[10px] font-bold text-emerald-400 uppercase tracking-widest block">Total GST Charge</span>
-            <div className="text-xl font-black text-emerald-400 font-mono-code">₹{metrics.gstTotal.toLocaleString('en-IN', { minimumFractionDigits: 2 })}</div>
+          <div className="bg-slate-800/45 border border-slate-800 rounded-xl px-2.5 py-2 min-w-0">
+            <span className="text-[9px] font-bold text-emerald-400 uppercase tracking-wider block truncate">Total GST Charge</span>
+            <div className="text-sm font-black text-emerald-400 font-mono-code tabular-nums mt-0.5 truncate">
+              ₹{metrics.gstTotal.toLocaleString('en-IN', { minimumFractionDigits: 2 })}
+            </div>
           </div>
-          <div className="space-y-1">
-            <span className="text-[10px] font-bold text-rose-300 uppercase tracking-widest block">Discounts Allowed</span>
-            <div className="text-xl font-black text-rose-300 font-mono-code">-₹{metrics.discountTotal.toLocaleString('en-IN', { minimumFractionDigits: 2 })}</div>
+          <div className="bg-slate-800/45 border border-slate-800 rounded-xl px-2.5 py-2 min-w-0">
+            <span className="text-[9px] font-bold text-rose-300 uppercase tracking-wider block truncate">Discounts Allowed</span>
+            <div className="text-sm font-black text-rose-300 font-mono-code tabular-nums mt-0.5 truncate">
+              -₹{metrics.discountTotal.toLocaleString('en-IN', { minimumFractionDigits: 2 })}
+            </div>
           </div>
-          <div className="space-y-1">
-            <span className="text-[10px] font-bold text-amber-400 uppercase tracking-widest block">Round Off Adj.</span>
-            <div className="text-xl font-black text-amber-300 font-mono-code">+₹{metrics.roundOffTotal.toLocaleString('en-IN', { minimumFractionDigits: 2 })}</div>
+          <div className="bg-slate-800/45 border border-slate-800 rounded-xl px-2.5 py-2 min-w-0">
+            <span className="text-[9px] font-bold text-amber-400 uppercase tracking-wider block truncate">Round Off Adj.</span>
+            <div className="text-sm font-black text-amber-300 font-mono-code tabular-nums mt-0.5 truncate">
+              +₹{metrics.roundOffTotal.toLocaleString('en-IN', { minimumFractionDigits: 2 })}
+            </div>
           </div>
-          <div className="space-y-1">
-            <span className="text-[10px] font-bold text-blue-400 uppercase tracking-widest block">Invoices</span>
-            <div className="text-xl font-black text-blue-400 font-mono-code">{metrics.count} <span className="text-[10px] text-slate-500 font-sans font-medium uppercase">Memos</span></div>
+          <div className="bg-slate-800/45 border border-slate-800 rounded-xl px-2.5 py-2 min-w-0">
+            <span className="text-[9px] font-bold text-blue-400 uppercase tracking-wider block truncate">Invoices</span>
+            <div className="text-sm font-black text-blue-400 font-mono-code tabular-nums mt-0.5 truncate">
+              {metrics.count}{' '}
+              <span className="text-[9px] text-slate-400 font-sans font-semibold uppercase">Memos</span>
+            </div>
           </div>
         </div>
       </div>
 
       {/* Filters Area */}
-      <div className="bg-white rounded-2xl border border-slate-200 shadow-sm p-4 flex flex-col lg:flex-row items-center gap-4">
-        <div className="relative flex-1 w-full">
-          <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
-          <input 
+      <div className="bg-white rounded-xl border border-slate-200 shadow-sm p-2.5 flex flex-col md:flex-row items-stretch md:items-center gap-2.5">
+        <div className="relative flex-1 min-w-0">
+          <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+          <input
             type="text"
             placeholder="Search by Invoice No, Customer Name or Cashier..."
             value={searchQuery}
             onChange={(e) => setSearchQuery(e.target.value)}
-            className="w-full pl-10 pr-4 py-2.5 bg-slate-50 border border-slate-200 rounded-xl text-sm font-medium focus:outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500 transition-all"
+            className="w-full pl-8 pr-3 py-1.5 bg-slate-50 border border-slate-200 rounded-lg text-xs font-medium focus:outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500 transition-all"
           />
         </div>
 
-        <div className="flex items-center gap-3 w-full lg:w-auto overflow-x-auto pb-1 lg:pb-0">
-          <div className="flex items-center gap-2 bg-slate-50 border border-slate-200 rounded-xl px-3 py-1.5 shrink-0">
-            <Calendar className="w-4 h-4 text-slate-400" />
-            <input 
+        <div className="flex items-center gap-2 flex-wrap shrink-0">
+          <div className="flex items-center gap-1.5 bg-slate-50 border border-slate-200 rounded-lg px-2.5 py-1 shrink-0">
+            <Calendar className="w-3.5 h-3.5 text-slate-400" />
+            <input
               type="date"
               value={dateFilter}
               onChange={(e) => setDateFilter(e.target.value)}
-              className="bg-transparent text-xs font-bold text-slate-700 outline-none"
+              className="bg-transparent text-[11px] font-bold text-slate-700 outline-none"
             />
             {dateFilter && (
-              <button onClick={() => setDateFilter('')} className="text-slate-400 hover:text-rose-500">✕</button>
+              <button onClick={() => setDateFilter('')} className="text-slate-400 hover:text-rose-500 text-xs cursor-pointer">
+                ✕
+              </button>
             )}
           </div>
 
-          <div className="flex items-center gap-1 bg-slate-50 border border-slate-200 rounded-xl p-1 shrink-0">
-            {['ALL', 'UPI', 'CASH'].map(m => (
+          <div className="flex items-center gap-0.5 bg-slate-50 border border-slate-200 rounded-lg p-0.5 shrink-0">
+            {['ALL', 'UPI', 'CASH'].map((m) => (
               <button
                 key={m}
                 onClick={() => setModeFilter(m)}
-                className={`px-4 py-1.5 rounded-lg text-xs font-bold transition-all ${modeFilter === m ? 'bg-white text-slate-900 shadow-sm border border-slate-200' : 'text-slate-500 hover:bg-slate-100'}`}
+                className={`px-3 py-1 rounded-md text-[11px] font-bold transition-all cursor-pointer ${
+                  modeFilter === m
+                    ? 'bg-white text-slate-900 shadow-sm border border-slate-200'
+                    : 'text-slate-500 hover:bg-slate-100'
+                }`}
               >
                 {m}
               </button>
@@ -326,91 +349,118 @@ export const InvoiceManager: React.FC<InvoiceManagerProps> = ({
       </div>
 
       {/* Invoice List Table */}
-      <div className="bg-white rounded-3xl border border-slate-200 shadow-xl overflow-hidden">
+      <div className="bg-white rounded-2xl border border-slate-200 shadow-md overflow-hidden">
         <div className="overflow-x-auto">
-          <table className="w-full text-left">
+          <table className="w-full text-left border-collapse">
             <thead className="bg-slate-50 border-b border-slate-200">
               <tr>
-                <th className="py-4 px-6 text-[11px] font-black text-slate-500 uppercase tracking-widest">Invoice Details</th>
-                <th className="py-4 px-6 text-[11px] font-black text-slate-500 uppercase tracking-widest">Customer / Member</th>
-                <th className="py-4 px-6 text-[11px] font-black text-slate-500 uppercase tracking-widest text-center">Payment Mode</th>
-                <th className="py-4 px-6 text-[11px] font-black text-slate-500 uppercase tracking-widest">Cashier</th>
-                <th className="py-4 px-6 text-[11px] font-black text-slate-500 uppercase tracking-widest text-right">Invoice Total</th>
-                <th className="py-4 px-6 text-[11px] font-black text-slate-500 uppercase tracking-widest text-center">Action</th>
+                <th className="py-2.5 px-3 text-[10px] font-black text-slate-500 uppercase tracking-wider">Invoice Details</th>
+                <th className="py-2.5 px-2.5 text-[10px] font-black text-slate-500 uppercase tracking-wider">Customer</th>
+                <th className="py-2.5 px-2 text-[10px] font-black text-slate-500 uppercase tracking-wider text-center">Mode</th>
+                <th className="py-2.5 px-2.5 text-[10px] font-black text-slate-500 uppercase tracking-wider">Cashier</th>
+                <th className="py-2.5 px-3 text-[10px] font-black text-slate-500 uppercase tracking-wider text-right">Invoice Total</th>
+                <th className="py-2.5 px-3 text-[10px] font-black text-slate-500 uppercase tracking-wider text-center">Action</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100">
               {filteredInvoices.map((inv) => (
-                <tr key={inv.invoiceNo} className="group hover:bg-blue-50/30 transition-all duration-200">
-                  <td className="py-4 px-6">
-                    <div className="flex items-center gap-3">
-                      <div className={`w-10 h-10 rounded-xl flex items-center justify-center border transition-colors ${inv.paymentMode === 'UPI' ? 'bg-emerald-50 border-emerald-100 text-emerald-600' : 'bg-amber-50 border-amber-100 text-amber-600'}`}>
-                        <Hash className="w-5 h-5 opacity-60" />
+                <tr key={inv.invoiceNo} className="group hover:bg-blue-50/30 transition-all duration-150">
+                  <td className="py-2.5 px-3">
+                    <div className="flex items-center gap-2 min-w-0">
+                      <div
+                        className={`w-7 h-7 rounded-lg flex items-center justify-center border shrink-0 transition-colors ${
+                          inv.paymentMode === 'UPI'
+                            ? 'bg-emerald-50 border-emerald-100 text-emerald-600'
+                            : 'bg-amber-50 border-amber-100 text-amber-600'
+                        }`}
+                      >
+                        <Hash className="w-3.5 h-3.5 opacity-70" />
                       </div>
-                      <div>
-                        <div className="font-black text-slate-900 text-sm group-hover:text-blue-600 transition-colors">#{inv.invoiceNo}</div>
-                        <div className="text-[11px] text-slate-500 font-medium truncate max-w-[220px]" title={inv.items.map(i => `${i.productName} (${i.quantity} ${i.unitType})`).join(', ')}>
-                          {inv.items.map(i => i.productName).join(', ')}
+                      <div className="min-w-0">
+                        <div className="font-black text-slate-900 text-xs group-hover:text-blue-600 transition-colors leading-tight">
+                          #{inv.invoiceNo}
                         </div>
-                        <div className="flex items-center gap-1.5 mt-0.5">
-                          <Clock className="w-3 h-3 text-slate-400" />
-                          <span className="text-[10px] font-bold text-slate-500 font-mono-code">{inv.saleDate}</span>
-                          <span className="text-slate-300 mx-1">|</span>
-                          <span className="text-[10px] font-bold text-slate-400 uppercase">{inv.itemCount} Items</span>
+                        <div
+                          className="text-[10.5px] text-slate-500 font-medium truncate max-w-[175px] xl:max-w-[230px]"
+                          title={inv.items.map((i) => `${i.productName} (${i.quantity} ${i.unitType})`).join(', ')}
+                        >
+                          {inv.items.map((i) => i.productName).join(', ')}
+                        </div>
+                        <div className="flex items-center gap-1 mt-0.5 text-[9.5px] text-slate-500">
+                          <Clock className="w-2.5 h-2.5 text-slate-400 shrink-0" />
+                          <span className="font-bold font-mono-code whitespace-nowrap">{inv.saleDate}</span>
+                          <span className="text-slate-300">|</span>
+                          <span className="font-bold text-slate-400 uppercase whitespace-nowrap">{inv.itemCount} Items</span>
                         </div>
                       </div>
                     </div>
                   </td>
-                  <td className="py-4 px-6">
-                    <div className="flex items-center gap-2">
-                      <div className="w-7 h-7 rounded-full bg-slate-100 flex items-center justify-center">
-                        <User className="w-3.5 h-3.5 text-slate-500" />
+
+                  <td className="py-2.5 px-2.5">
+                    <div className="flex items-center gap-1.5 min-w-0">
+                      <div className="w-5 h-5 rounded-full bg-slate-100 flex items-center justify-center shrink-0">
+                        <User className="w-3 h-3 text-slate-500" />
                       </div>
-                      <span className="text-sm font-bold text-slate-700">{inv.customerName}</span>
+                      <span className="text-xs font-bold text-slate-700 leading-tight max-w-[115px] truncate" title={inv.customerName}>
+                        {inv.customerName}
+                      </span>
                     </div>
                   </td>
-                  <td className="py-4 px-6 text-center">
-                    <span className={`inline-flex items-center gap-1 px-3 py-1 rounded-full text-[10px] font-black border tracking-wider ${
-                      inv.paymentMode === 'UPI' 
-                        ? 'bg-emerald-100 text-emerald-800 border-emerald-200' 
-                        : 'bg-amber-100 text-amber-800 border-amber-200'
-                    }`}>
-                      {inv.paymentMode === 'UPI' ? <QrCode className="w-3 h-3" /> : <Banknote className="w-3 h-3" />}
+
+                  <td className="py-2.5 px-2 text-center">
+                    <span
+                      className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[9.5px] font-black border tracking-wide whitespace-nowrap ${
+                        inv.paymentMode === 'UPI'
+                          ? 'bg-emerald-100 text-emerald-800 border-emerald-200'
+                          : 'bg-amber-100 text-amber-800 border-amber-200'
+                      }`}
+                    >
+                      {inv.paymentMode === 'UPI' ? <QrCode className="w-2.5 h-2.5" /> : <Banknote className="w-2.5 h-2.5" />}
                       {inv.paymentMode}
                     </span>
                   </td>
-                  <td className="py-4 px-6">
-                    <div className="text-xs font-bold text-slate-600">{inv.cashierName}</div>
+
+                  <td className="py-2.5 px-2.5">
+                    <div className="text-[11px] font-bold text-slate-600 leading-tight max-w-[110px] truncate" title={inv.cashierName}>
+                      {inv.cashierName}
+                    </div>
                   </td>
-                  <td className="py-4 px-6 text-right">
-                    <div className="text-base font-black text-slate-900 font-mono-code">₹{inv.totalAmount.toFixed(2)}</div>
-                    <div className="text-[10px] font-mono-code text-slate-500 mt-0.5 whitespace-nowrap">
-                      Base: ₹{inv.baseTotal.toFixed(2)}
+
+                  <td className="py-2.5 px-3 text-right">
+                    <div className="text-sm font-black text-slate-900 font-mono-code tabular-nums leading-tight">
+                      ₹{inv.totalAmount.toFixed(2)}
+                    </div>
+                    <div className="text-[9.5px] font-mono-code text-slate-500 mt-0.5 leading-snug">
+                      <span>Base ₹{inv.baseTotal.toFixed(2)}</span>
                       {inv.totalGst > 0 && (
                         <span className="text-emerald-700 ml-1">
-                          + GST ₹{inv.totalGst.toFixed(2)} (C: ₹{inv.totalCgst.toFixed(2)}, S: ₹{inv.totalSgst.toFixed(2)})
+                          + GST ₹{inv.totalGst.toFixed(2)}
+                          <span className="text-slate-400"> (C:{inv.totalCgst.toFixed(2)} S:{inv.totalSgst.toFixed(2)})</span>
                         </span>
                       )}
                     </div>
-                    {inv.discountAmt > 0 && (
-                      <div className="text-[10px] font-mono-code text-rose-600 font-bold mt-0.5 whitespace-nowrap">
-                        Bill Discount Allowed: -₹{inv.discountAmt.toFixed(2)}
-                      </div>
-                    )}
-                    {inv.roundOff !== 0 && (
-                      <div className="text-[10px] font-mono-code text-amber-700 font-bold mt-0.5 whitespace-nowrap">
-                        + Round Off Adjustment: {inv.roundOff > 0 ? `+₹${inv.roundOff.toFixed(2)}` : `-₹${Math.abs(inv.roundOff).toFixed(2)}`}
+                    {(inv.discountAmt > 0 || inv.roundOff !== 0) && (
+                      <div className="flex items-center justify-end gap-2 mt-0.5 flex-wrap text-[9.5px] font-mono-code font-bold leading-snug">
+                        {inv.discountAmt > 0 && (
+                          <span className="text-rose-600">Disc -₹{inv.discountAmt.toFixed(2)}</span>
+                        )}
+                        {inv.roundOff !== 0 && (
+                          <span className="text-amber-700">
+                            Rnd {inv.roundOff > 0 ? `+₹${inv.roundOff.toFixed(2)}` : `-₹${Math.abs(inv.roundOff).toFixed(2)}`}
+                          </span>
+                        )}
                       </div>
                     )}
                   </td>
-                  <td className="py-4 px-6 text-center">
-                    <button 
+
+                  <td className="py-2.5 px-3 text-center">
+                    <button
                       onClick={() => handleInspect(inv)}
-                      className="inline-flex items-center gap-1.5 px-4 py-2 bg-slate-900 text-white rounded-xl text-[10px] font-black uppercase tracking-wider hover:bg-blue-600 hover:shadow-lg hover:shadow-blue-500/30 transition-all active:scale-95"
+                      className="inline-flex items-center gap-1 px-2.5 py-1.5 bg-slate-900 text-white rounded-lg text-[10px] font-black uppercase tracking-wider hover:bg-blue-600 transition-all active:scale-95 whitespace-nowrap cursor-pointer"
                     >
-                      <Eye className="w-3.5 h-3.5" />
-                      Inspect
-                      <ChevronRight className="w-3 h-3 ml-1" />
+                      <Eye className="w-3 h-3" />
+                      <span>Inspect</span>
+                      <ChevronRight className="w-3 h-3" />
                     </button>
                   </td>
                 </tr>
@@ -420,17 +470,23 @@ export const InvoiceManager: React.FC<InvoiceManagerProps> = ({
         </div>
 
         {filteredInvoices.length === 0 && (
-          <div className="py-20 text-center space-y-4">
-            <div className="w-20 h-20 bg-slate-50 rounded-full flex items-center justify-center mx-auto border border-slate-100">
-               <Search className="w-10 h-10 text-slate-200" />
+          <div className="py-12 text-center space-y-3">
+            <div className="w-14 h-14 bg-slate-50 rounded-full flex items-center justify-center mx-auto border border-slate-100">
+              <Search className="w-7 h-7 text-slate-300" />
             </div>
             <div className="space-y-1">
-              <h3 className="text-slate-900 font-black">No Invoices Found</h3>
-              <p className="text-sm text-slate-500 max-w-xs mx-auto">Try adjusting your search or filters to find specific transaction records.</p>
+              <h3 className="text-slate-900 text-sm font-black">No Invoices Found</h3>
+              <p className="text-xs text-slate-500 max-w-xs mx-auto">
+                Try adjusting your search or filters to find specific transaction records.
+              </p>
             </div>
-            <button 
-              onClick={() => {setSearchQuery(''); setModeFilter('ALL'); setDateFilter('');}}
-              className="text-xs font-black text-blue-600 hover:underline underline-offset-4"
+            <button
+              onClick={() => {
+                setSearchQuery('');
+                setModeFilter('ALL');
+                setDateFilter('');
+              }}
+              className="text-xs font-black text-blue-600 hover:underline underline-offset-4 cursor-pointer"
             >
               Clear All Filters
             </button>
