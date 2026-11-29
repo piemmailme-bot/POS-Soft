@@ -20,6 +20,7 @@ import {
 import { SaleTransactionItem, CompleteInvoice, CashierUser } from '../types';
 import { exportLedgerToCsv } from '../utils/csvExporter';
 import { authFetch } from '../utils/api';
+import { getIstDateStr, getIstDateOffsetStr } from '../utils/dateUtils';
 
 interface InvoiceManagerProps {
   ledger: SaleTransactionItem[];
@@ -34,9 +35,13 @@ export const InvoiceManager: React.FC<InvoiceManagerProps> = ({
   societyName,
   onRefreshData,
 }) => {
+  const todayStr = getIstDateStr();
+  const last7StartStr = getIstDateOffsetStr(-6);
+
   const [searchQuery, setSearchQuery] = useState('');
   const [modeFilter, setModeFilter] = useState<string>('ALL');
-  const [dateFilter, setDateFilter] = useState<string>('');
+  const [dateRangeMode, setDateRangeMode] = useState<'TODAY' | 'LAST_7_DAYS' | 'ALL' | 'CUSTOM'>('TODAY');
+  const [dateFilter, setDateFilter] = useState<string>(() => getIstDateStr());
   const [isRefreshing, setIsRefreshing] = useState(false);
 
   const handleRefresh = async () => {
@@ -123,17 +128,25 @@ export const InvoiceManager: React.FC<InvoiceManagerProps> = ({
   const filteredInvoices = useMemo(() => {
     return groupedInvoices.filter((inv) => {
       const q = searchQuery.toLowerCase();
-      const matchesSearch = 
+      const matchesSearch =
         inv.invoiceNo.toLowerCase().includes(q) ||
         inv.customerName.toLowerCase().includes(q) ||
         inv.cashierName.toLowerCase().includes(q);
-      
+
       const matchesMode = modeFilter === 'ALL' || inv.paymentMode === modeFilter.toUpperCase();
-      const matchesDate = !dateFilter || inv.saleDate.startsWith(dateFilter);
+      const invDatePart = String(inv.saleDate || '').slice(0, 10);
+      let matchesDate = true;
+      if (dateRangeMode === 'TODAY') {
+        matchesDate = invDatePart === todayStr;
+      } else if (dateRangeMode === 'LAST_7_DAYS') {
+        matchesDate = invDatePart >= last7StartStr && invDatePart <= todayStr;
+      } else if (dateRangeMode === 'CUSTOM' && dateFilter) {
+        matchesDate = invDatePart === dateFilter;
+      }
 
       return matchesSearch && matchesMode && matchesDate;
     });
-  }, [groupedInvoices, searchQuery, modeFilter, dateFilter]);
+  }, [groupedInvoices, searchQuery, modeFilter, dateRangeMode, dateFilter, todayStr, last7StartStr]);
 
   // Metrics
   const metrics = useMemo(() => {
@@ -315,16 +328,80 @@ export const InvoiceManager: React.FC<InvoiceManagerProps> = ({
         </div>
 
         <div className="flex items-center gap-2 flex-wrap shrink-0">
+          {/* Quick Date Range: Default Today, then Last 7 Days, then All */}
+          <div className="flex items-center gap-0.5 bg-slate-50 border border-slate-200 rounded-lg p-0.5 shrink-0">
+            <button
+              type="button"
+              onClick={() => {
+                setDateRangeMode('TODAY');
+                setDateFilter(todayStr);
+              }}
+              className={`px-2.5 py-1 rounded-md text-[11px] font-bold transition-all cursor-pointer whitespace-nowrap ${
+                dateRangeMode === 'TODAY'
+                  ? 'bg-slate-900 text-white shadow-sm'
+                  : 'text-slate-600 hover:bg-slate-100'
+              }`}
+            >
+              Today
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setDateRangeMode('LAST_7_DAYS');
+                setDateFilter('');
+              }}
+              className={`px-2.5 py-1 rounded-md text-[11px] font-bold transition-all cursor-pointer whitespace-nowrap ${
+                dateRangeMode === 'LAST_7_DAYS'
+                  ? 'bg-slate-900 text-white shadow-sm'
+                  : 'text-slate-600 hover:bg-slate-100'
+              }`}
+            >
+              Last 7 Days
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setDateRangeMode('ALL');
+                setDateFilter('');
+              }}
+              className={`px-2.5 py-1 rounded-md text-[11px] font-bold transition-all cursor-pointer whitespace-nowrap ${
+                dateRangeMode === 'ALL'
+                  ? 'bg-slate-900 text-white shadow-sm'
+                  : 'text-slate-600 hover:bg-slate-100'
+              }`}
+            >
+              All
+            </button>
+          </div>
+
           <div className="flex items-center gap-1.5 bg-slate-50 border border-slate-200 rounded-lg px-2.5 py-1 shrink-0">
             <Calendar className="w-3.5 h-3.5 text-slate-400" />
             <input
               type="date"
               value={dateFilter}
-              onChange={(e) => setDateFilter(e.target.value)}
+              onChange={(e) => {
+                const val = e.target.value;
+                setDateFilter(val);
+                if (!val) {
+                  setDateRangeMode('ALL');
+                } else if (val === todayStr) {
+                  setDateRangeMode('TODAY');
+                } else {
+                  setDateRangeMode('CUSTOM');
+                }
+              }}
               className="bg-transparent text-[11px] font-bold text-slate-700 outline-none"
             />
             {dateFilter && (
-              <button onClick={() => setDateFilter('')} className="text-slate-400 hover:text-rose-500 text-xs cursor-pointer">
+              <button
+                type="button"
+                onClick={() => {
+                  setDateFilter('');
+                  setDateRangeMode('ALL');
+                }}
+                title="Show all dates"
+                className="text-slate-400 hover:text-rose-500 text-xs cursor-pointer"
+              >
                 ✕
               </button>
             )}
@@ -333,6 +410,7 @@ export const InvoiceManager: React.FC<InvoiceManagerProps> = ({
           <div className="flex items-center gap-0.5 bg-slate-50 border border-slate-200 rounded-lg p-0.5 shrink-0">
             {['ALL', 'UPI', 'CASH'].map((m) => (
               <button
+                type="button"
                 key={m}
                 onClick={() => setModeFilter(m)}
                 className={`px-3 py-1 rounded-md text-[11px] font-bold transition-all cursor-pointer ${
@@ -480,16 +558,32 @@ export const InvoiceManager: React.FC<InvoiceManagerProps> = ({
                 Try adjusting your search or filters to find specific transaction records.
               </p>
             </div>
-            <button
-              onClick={() => {
-                setSearchQuery('');
-                setModeFilter('ALL');
-                setDateFilter('');
-              }}
-              className="text-xs font-black text-blue-600 hover:underline underline-offset-4 cursor-pointer"
-            >
-              Clear All Filters
-            </button>
+            <div className="flex items-center justify-center gap-3">
+              {dateRangeMode === 'TODAY' && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setDateRangeMode('LAST_7_DAYS');
+                    setDateFilter('');
+                  }}
+                  className="text-xs font-black text-slate-900 bg-slate-100 hover:bg-slate-200 px-3 py-1.5 rounded-lg cursor-pointer"
+                >
+                  View Last 7 Days
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => {
+                  setSearchQuery('');
+                  setModeFilter('ALL');
+                  setDateRangeMode('ALL');
+                  setDateFilter('');
+                }}
+                className="text-xs font-black text-blue-600 hover:underline underline-offset-4 cursor-pointer"
+              >
+                Show All Invoices
+              </button>
+            </div>
           </div>
         )}
       </div>

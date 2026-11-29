@@ -121,7 +121,6 @@ export const printReceiptDirectThermal = async (
     const lines: string[] = [
       center(society.name.toUpperCase()),
       center(society.address),
-      center(`Ph: ${society.phone}`),
       society.regNo ? center(`Reg: ${society.regNo}`) : '',
       society.email ? center(`Email: ${society.email}`) : '',
       society.gstin ? center(`GSTIN: ${society.gstin}`) : '',

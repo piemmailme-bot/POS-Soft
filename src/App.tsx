@@ -2668,10 +2668,26 @@ export default function App() {
           onProductScanned={handleProductScanned}
           onUpdateCartItem={updateQuantity}
           onRemoveCartItem={removeFromCart}
+          onClearCart={clearCart}
           discountMode={discountMode}
           setDiscountMode={setDiscountMode}
           discountValue={discountValue}
           setDiscountValue={setDiscountValue}
+          selectedMemberId={selectedMemberId}
+          setSelectedMemberId={setSelectedMemberId}
+          setSelectedCustomer={setSelectedCustomer}
+          setBuyerGstin={setBuyerGstin}
+          members={memberAccounts}
+          heldBills={heldBills}
+          onHoldCurrentBill={handleHoldCurrentBill}
+          onResumeHeldBill={handleResumeHeldBill}
+          onDiscardHeldBill={handleDiscardHeldBill}
+          society={society}
+          adminSettings={adminSettings}
+          onProceedToPayment={(mode) => {
+            setIsScannerOpen(false);
+            handleProceedToPayment(mode);
+          }}
           onProceedToCheckout={() => {
             setIsScannerOpen(false);
             setIsPaymentOpen(true);

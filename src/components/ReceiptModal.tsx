@@ -122,7 +122,7 @@ export const ReceiptModal: React.FC<ReceiptModalProps> = ({
       '========================================',
       `       ${society.name.toUpperCase()}       `,
       `    ${society.address}    `,
-      `Tel: ${society.phone}${society.regNo ? ` | Reg: ${society.regNo}` : ''}`,
+      society.regNo ? `Reg: ${society.regNo}` : '',
       society.email ? `Email: ${society.email}` : '',
       society.gstin ? `Society GSTIN: ${society.gstin}` : '',
       '========================================',
@@ -242,10 +242,9 @@ export const ReceiptModal: React.FC<ReceiptModalProps> = ({
             <div className="text-center pb-3 border-b border-dashed border-slate-400">
               <h2 className="font-extrabold text-sm uppercase tracking-wider">{society.name}</h2>
               <p className="text-[11px] text-slate-700 mt-0.5">{society.address}</p>
-              <p className="text-[10px] text-slate-500">
-                Ph: {society.phone}
-                {society.regNo ? ` · Reg: ${society.regNo}` : ''}
-              </p>
+              {society.regNo && (
+                <p className="text-[10px] text-slate-500">Reg: {society.regNo}</p>
+              )}
               {society.email && (
                 <p className="text-[10px] text-slate-600">Email: {society.email}</p>
               )}
