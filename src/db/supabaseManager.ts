@@ -13,6 +13,7 @@ import type {
   Product,
   SaleTransactionItem,
   CashierUser,
+  CashierLockRecord,
   AdminStoreSettings,
   AdminAuditLog,
   LoosePacket,
@@ -418,6 +419,7 @@ const memoryStore = {
   returnNotes: [] as ReturnNote[],
   fixedAssets: [] as FixedAsset[],
   drawerClosings: [] as DailyDrawerClosing[],
+  cashierLocks: {} as Record<string, CashierLockRecord>,
 };
 
 export function saveStoreToDisk() {
@@ -2059,35 +2061,273 @@ export async function verifyActiveMemberSession(token?: string | null): Promise<
 }
 
 // ==========================================
-// DATA ACCESS LAYER: CASHIERS
+// DATA ACCESS LAYER: CASHIERS & LOCKOUT SECURITY
 // ==========================================
+const MAX_CASHIER_FAILED_ATTEMPTS = 3;
+
+export function isCashierLockableAccount(
+  c?: Pick<CashierUser, 'role' | 'loginId'> | null
+): boolean {
+  if (!c) return false;
+  return (
+    c.role !== 'System Admin' &&
+    c.role !== 'Developer' &&
+    String(c.loginId || '').trim().toLowerCase() !== 'admin'
+  );
+}
+
+function compactCashierLocks(
+  locks?: Record<string, CashierLockRecord> | null
+): Record<string, CashierLockRecord> {
+  const result: Record<string, CashierLockRecord> = {};
+  if (!locks || typeof locks !== 'object') return result;
+  for (const [id, rec] of Object.entries(locks)) {
+    if (!id || !rec || typeof rec !== 'object') continue;
+    const failedAttempts = Math.max(
+      0,
+      Math.min(MAX_CASHIER_FAILED_ATTEMPTS, Math.floor(Number(rec.failedAttempts || 0)))
+    );
+    const isLocked = Boolean(rec.isLocked) || failedAttempts >= MAX_CASHIER_FAILED_ATTEMPTS;
+    if (failedAttempts > 0 || isLocked) {
+      result[id] = {
+        failedAttempts: isLocked ? MAX_CASHIER_FAILED_ATTEMPTS : failedAttempts,
+        isLocked,
+        ...(isLocked && typeof rec.lockedAt === 'string' && rec.lockedAt.trim()
+          ? { lockedAt: rec.lockedAt.trim() }
+          : {}),
+      };
+    }
+  }
+  return result;
+}
+
+function extractCashierLocksFromNotice(rawNotice?: string | null): Record<string, CashierLockRecord> {
+  const match = String(rawNotice || '').match(/\[CASHIER_LOCKS:([A-Za-z0-9_-]+)\]/);
+  if (!match || !match[1]) return {};
+  try {
+    const decoded = Buffer.from(match[1], 'base64url').toString('utf8');
+    const parsed = JSON.parse(decoded);
+    return compactCashierLocks(parsed);
+  } catch {
+    return {};
+  }
+}
+
+async function loadLatestCashierLocks(): Promise<Record<string, CashierLockRecord>> {
+  if (supabase && supabaseStatus.connected) {
+    try {
+      const { data, error } = await supabase
+        .from('admin_settings')
+        .select('emergencyNotice')
+        .eq('id', 1)
+        .single();
+      if (!error && data) {
+        const parsed = extractCashierLocksFromNotice((data as any).emergencyNotice);
+        memoryStore.cashierLocks = parsed;
+        return parsed;
+      }
+    } catch (e) {
+      console.error('[Supabase Error] loadLatestCashierLocks:', e);
+    }
+  }
+  return compactCashierLocks(memoryStore.cashierLocks);
+}
+
+async function persistCashierLocksToSupabase(
+  nextLocks: Record<string, CashierLockRecord>
+): Promise<void> {
+  const compacted = compactCashierLocks(nextLocks);
+  memoryStore.cashierLocks = compacted;
+
+  if (supabase && supabaseStatus.connected) {
+    try {
+      let baseSettings: AdminStoreSettings = memoryStore.settings;
+      const { data, error } = await supabase
+        .from('admin_settings')
+        .select('*')
+        .eq('id', 1)
+        .single();
+      if (!error && data) {
+        baseSettings = deserializeAdminSettingsFromDb(data, false);
+      }
+      const dbRow = serializeAdminSettingsForDb(baseSettings, compacted);
+      const { error: upsertErr } = await supabase.from('admin_settings').upsert(dbRow);
+      if (upsertErr) {
+        console.error('[Supabase Error] persistCashierLocksToSupabase:', upsertErr);
+      }
+    } catch (e) {
+      console.error('[Supabase Error] persistCashierLocksToSupabase:', e);
+    }
+  }
+}
+
+function applyCashierLockState(
+  cashier: CashierUser,
+  locks: Record<string, CashierLockRecord>
+): CashierUser {
+  if (!isCashierLockableAccount(cashier)) {
+    return {
+      ...cashier,
+      failedLoginAttempts: 0,
+      isLocked: false,
+      lockedAt: undefined,
+    };
+  }
+  const rec = locks[cashier.id];
+  const isLocked = Boolean(rec?.isLocked);
+  const failedLoginAttempts = isLocked
+    ? MAX_CASHIER_FAILED_ATTEMPTS
+    : Math.max(0, Number(rec?.failedAttempts || 0));
+  return {
+    ...cashier,
+    failedLoginAttempts,
+    isLocked,
+    lockedAt: isLocked ? rec?.lockedAt : undefined,
+  };
+}
+
+async function recordCashierFailedAttempt(user: CashierUser): Promise<{
+  failedAttempts: number;
+  remainingAttempts: number;
+  isLocked: boolean;
+  lockedAt?: string;
+}> {
+  const currentLocks = await loadLatestCashierLocks();
+  const existing = currentLocks[user.id];
+  const prevAttempts = Math.max(0, Number(existing?.failedAttempts || 0));
+  const nextAttempts = Math.min(MAX_CASHIER_FAILED_ATTEMPTS, prevAttempts + 1);
+  const isLocked = nextAttempts >= MAX_CASHIER_FAILED_ATTEMPTS;
+  const lockedAt = isLocked ? existing?.lockedAt || getIstDateTimeStr() : undefined;
+
+  const updatedLocks: Record<string, CashierLockRecord> = {
+    ...currentLocks,
+    [user.id]: {
+      failedAttempts: nextAttempts,
+      isLocked,
+      ...(lockedAt ? { lockedAt } : {}),
+    },
+  };
+  await persistCashierLocksToSupabase(updatedLocks);
+
+  memoryStore.cashiers = memoryStore.cashiers.map((c) =>
+    c.id === user.id
+      ? { ...c, failedLoginAttempts: nextAttempts, isLocked, lockedAt }
+      : c
+  );
+
+  if (isLocked) {
+    await addAuditLogEntry({
+      id: `audit-lock-${Date.now()}`,
+      timestamp: getIstDateTimeStr(),
+      action: 'CASHIER_ACCOUNT_LOCKED',
+      performedBy: 'System Security',
+      details: `Cashier account "${user.loginId}" (${user.name}, ${user.staffCode}) was automatically locked after ${MAX_CASHIER_FAILED_ATTEMPTS} consecutive wrong password attempts. Admin unlock required.`,
+    });
+  }
+
+  return {
+    failedAttempts: nextAttempts,
+    remainingAttempts: Math.max(0, MAX_CASHIER_FAILED_ATTEMPTS - nextAttempts),
+    isLocked,
+    lockedAt,
+  };
+}
+
+async function clearCashierLockState(cashierId: string): Promise<void> {
+  const currentLocks = await loadLatestCashierLocks();
+  if (!currentLocks[cashierId]) return;
+  const updatedLocks = { ...currentLocks };
+  delete updatedLocks[cashierId];
+  await persistCashierLocksToSupabase(updatedLocks);
+  memoryStore.cashiers = memoryStore.cashiers.map((c) =>
+    c.id === cashierId
+      ? { ...c, failedLoginAttempts: 0, isLocked: false, lockedAt: undefined }
+      : c
+  );
+}
+
+export async function unlockCashierAccount(
+  id: string,
+  unlockedBy: string
+): Promise<{
+  success: boolean;
+  statusCode: number;
+  message: string;
+  cashier?: CashierUser;
+}> {
+  const allCashiers = await getAllCashiers();
+  const target = allCashiers.find((c) => c.id === id);
+  if (!target) {
+    return {
+      success: false,
+      statusCode: 404,
+      message: 'Cashier account not found.',
+    };
+  }
+
+  await clearCashierLockState(target.id);
+
+  const unlockedUser: CashierUser = {
+    ...target,
+    failedLoginAttempts: 0,
+    isLocked: false,
+    lockedAt: undefined,
+  };
+
+  await addAuditLogEntry({
+    id: `audit-unlock-${Date.now()}`,
+    timestamp: getIstDateTimeStr(),
+    action: 'CASHIER_ACCOUNT_UNLOCKED',
+    performedBy: unlockedBy || 'System Admin',
+    details: `Administrator unlocked cashier account "${target.loginId}" (${target.name}, ${target.staffCode}) and reset wrong password attempts to 0.`,
+  });
+
+  return {
+    success: true,
+    statusCode: 200,
+    message: `Cashier "${target.name}" (${target.loginId}) unlocked successfully.`,
+    cashier: sanitizeCashierForClient(unlockedUser),
+  };
+}
+
 export async function getAllCashiers(): Promise<CashierUser[]> {
   if (supabase && supabaseStatus.connected) {
     try {
-      const { data, error } = await supabase.from('cashiers').select('*').order('id', { ascending: true });
+      const [{ data, error }, locks] = await Promise.all([
+        supabase.from('cashiers').select('*').order('id', { ascending: true }),
+        loadLatestCashierLocks(),
+      ]);
       if (!error && data && data.length > 0) {
         memoryStore.cashiers = data
           .filter((r: any) => r.role !== 'Developer')
-          .map((r: any) => ({
-            id: r.id,
-            loginId: r.loginId,
-            passwordHash: r.passwordHash,
-            name: r.name,
-            staffCode: r.staffCode,
-            role: r.role,
-            assignedCounter: r.assignedCounter || 'COUNTER-01',
-            email: r.email || undefined,
-            isActive: Boolean(r.isActive),
-            createdAt: r.createdAt,
-            lastLogin: r.lastLogin || undefined,
-          }));
+          .map((r: any) =>
+            applyCashierLockState(
+              {
+                id: r.id,
+                loginId: r.loginId,
+                passwordHash: r.passwordHash,
+                name: r.name,
+                staffCode: r.staffCode,
+                role: r.role,
+                assignedCounter: r.assignedCounter || 'COUNTER-01',
+                email: r.email || undefined,
+                isActive: Boolean(r.isActive),
+                createdAt: r.createdAt,
+                lastLogin: r.lastLogin || undefined,
+              },
+              locks
+            )
+          );
         return memoryStore.cashiers;
       }
     } catch (e) {
       console.error('[Supabase Error] getAllCashiers:', e);
     }
   }
-  return memoryStore.cashiers.filter((c) => c.role !== 'Developer');
+  const fallbackLocks = compactCashierLocks(memoryStore.cashierLocks);
+  return memoryStore.cashiers
+    .filter((c) => c.role !== 'Developer')
+    .map((c) => applyCashierLockState(c, fallbackLocks));
 }
 
 export async function authenticateCashier(params: {
@@ -2101,6 +2341,11 @@ export async function authenticateCashier(params: {
   statusCode: number;
   message?: string;
   unauthorizedEmail?: boolean;
+  accountLocked?: boolean;
+  failedLoginAttempts?: number;
+  remainingAttempts?: number;
+  lockedAt?: string;
+  cashierId?: string;
   cashier?: CashierUser;
   token?: string;
 }> {
@@ -2135,8 +2380,54 @@ export async function authenticateCashier(params: {
     return { success: false, statusCode: 403, message: 'This account is deactivated by the Administrator.' };
   }
 
+  const lockable = isCashierLockableAccount(user);
+  if (lockable && user.isLocked) {
+    return {
+      success: false,
+      statusCode: 423,
+      accountLocked: true,
+      failedLoginAttempts: MAX_CASHIER_FAILED_ATTEMPTS,
+      remainingAttempts: 0,
+      lockedAt: user.lockedAt,
+      cashierId: user.id,
+      message:
+        'Account locked after 3 wrong password attempts. Only System Administrator can unlock this account.',
+    };
+  }
+
   if (!verifyPassword(password, user.passwordHash)) {
+    if (lockable) {
+      const attemptState = await recordCashierFailedAttempt(user);
+      if (attemptState.isLocked) {
+        return {
+          success: false,
+          statusCode: 423,
+          accountLocked: true,
+          failedLoginAttempts: attemptState.failedAttempts,
+          remainingAttempts: 0,
+          lockedAt: attemptState.lockedAt,
+          cashierId: user.id,
+          message:
+            'Account locked after 3 wrong password attempts. Please contact System Administrator to unlock.',
+        };
+      }
+      return {
+        success: false,
+        statusCode: 401,
+        accountLocked: false,
+        failedLoginAttempts: attemptState.failedAttempts,
+        remainingAttempts: attemptState.remainingAttempts,
+        cashierId: user.id,
+        message: `Incorrect password / PIN. ${attemptState.remainingAttempts} attempt${
+          attemptState.remainingAttempts === 1 ? '' : 's'
+        } remaining before account lock.`,
+      };
+    }
     return { success: false, statusCode: 401, message: 'Incorrect password / PIN.' };
+  }
+
+  if (lockable && (user.failedLoginAttempts || user.isLocked)) {
+    await clearCashierLockState(user.id);
   }
 
   const nowIso = getIstDateTimeStr();
@@ -2154,6 +2445,9 @@ export async function authenticateCashier(params: {
     isDeveloper: false,
     lastLogin: nowIso,
     assignedCounter,
+    failedLoginAttempts: 0,
+    isLocked: false,
+    lockedAt: undefined,
   });
   const token = createSessionToken(safeUser, { email, isDeveloper: false });
   return { success: true, statusCode: 200, cashier: safeUser, token };
@@ -2186,6 +2480,9 @@ export async function createCashier(c: CashierUser): Promise<CashierUser> {
       c.passwordHash && !c.passwordHash.startsWith('scrypt$')
         ? hashPassword(c.passwordHash)
         : c.passwordHash,
+    failedLoginAttempts: 0,
+    isLocked: false,
+    lockedAt: undefined,
   };
   if (supabase && supabaseStatus.connected) {
     try {
@@ -2195,7 +2492,7 @@ export async function createCashier(c: CashierUser): Promise<CashierUser> {
         .select()
         .single();
       if (!error && data) {
-        const merged = { ...secureUser, ...data };
+        const merged = { ...secureUser, ...data, failedLoginAttempts: 0, isLocked: false, lockedAt: undefined };
         const existingIdx = memoryStore.cashiers.findIndex((ex) => ex.id === merged.id);
         if (existingIdx >= 0) memoryStore.cashiers[existingIdx] = merged;
         else memoryStore.cashiers.push(merged);
@@ -2235,6 +2532,9 @@ export async function updateCashier(id: string, updates: Partial<CashierUser>): 
       console.error('[Supabase Error] updateCashier:', e);
     }
   }
+  if (secureUpdates.isLocked === false) {
+    await clearCashierLockState(id);
+  }
   memoryStore.cashiers = memoryStore.cashiers.map((c) =>
     c.id === id ? { ...c, ...secureUpdates } : c
   );
@@ -2251,6 +2551,7 @@ export async function deleteCashier(id: string): Promise<boolean> {
       console.error('[Supabase Error] deleteCashier:', e);
     }
   }
+  await clearCashierLockState(id);
   memoryStore.cashiers = memoryStore.cashiers.filter((c) => c.id !== id);
   saveStoreToDisk();
   return true;
@@ -2265,6 +2566,7 @@ export async function resetUserOrAdminPassword(params: {
   success: boolean;
   statusCode: number;
   message: string;
+  accountLocked?: boolean;
   updatedCashier?: CashierUser;
 }> {
   const loginKey = String(params.loginId || '').trim().toLowerCase();
@@ -2300,7 +2602,7 @@ export async function resetUserOrAdminPassword(params: {
     return { success: false, statusCode: 404, message: `No account found for "${params.loginId}".` };
   }
 
-  const isTargetAdmin = target.role === 'System Admin' || (target.loginId || '').toLowerCase() === 'admin';
+  const isTargetAdmin = !isCashierLockableAccount(target);
   if (params.accountType === 'admin' && !isTargetAdmin) {
     return {
       success: false,
@@ -2324,7 +2626,36 @@ export async function resetUserOrAdminPassword(params: {
     };
   }
 
+  if (!isTargetAdmin && target.isLocked) {
+    return {
+      success: false,
+      statusCode: 423,
+      accountLocked: true,
+      message:
+        'This cashier account is locked after 3 wrong password attempts. Only System Administrator can unlock it.',
+    };
+  }
+
   if (!verifyPassword(currentPass, target.passwordHash)) {
+    if (!isTargetAdmin) {
+      const attemptState = await recordCashierFailedAttempt(target);
+      if (attemptState.isLocked) {
+        return {
+          success: false,
+          statusCode: 423,
+          accountLocked: true,
+          message:
+            'Account locked after 3 wrong password attempts. Please contact System Administrator to unlock.',
+        };
+      }
+      return {
+        success: false,
+        statusCode: 401,
+        message: `Existing password / PIN does not match. ${attemptState.remainingAttempts} attempt${
+          attemptState.remainingAttempts === 1 ? '' : 's'
+        } remaining before account lock.`,
+      };
+    }
     return {
       success: false,
       statusCode: 401,
@@ -2347,7 +2678,17 @@ export async function resetUserOrAdminPassword(params: {
     }
   }
 
-  const updatedStored: CashierUser = { ...target, passwordHash: hashedNextPass };
+  if (!isTargetAdmin && target.failedLoginAttempts) {
+    await clearCashierLockState(target.id);
+  }
+
+  const updatedStored: CashierUser = {
+    ...target,
+    passwordHash: hashedNextPass,
+    failedLoginAttempts: 0,
+    isLocked: false,
+    lockedAt: undefined,
+  };
   memoryStore.cashiers = memoryStore.cashiers.map((c) => (c.id === target.id ? updatedStored : c));
   saveStoreToDisk();
 
@@ -2398,11 +2739,15 @@ function normalizeTransactionMode(
   return settings.transactionsEnabled === false ? 'STOP_ALL' : 'BOTH';
 }
 
-function serializeAdminSettingsForDb(settings: AdminStoreSettings) {
+function serializeAdminSettingsForDb(
+  settings: AdminStoreSettings,
+  locksOverride?: Record<string, CashierLockRecord>
+) {
   const mode = normalizeTransactionMode(settings);
   const cleanNotice = String(settings.emergencyNotice || '')
     .replace(/^\[TX_MODE:(STOP_ALL|ONLY_SELL|ONLY_PURCHASE|BOTH)\](?:\s*|\n)?/, '')
     .replace(/\[STORE_CFG:\{[\s\S]*?\}\]/g, '')
+    .replace(/\[CASHIER_LOCKS:[A-Za-z0-9_-]+\]/g, '')
     .trim();
 
   const rawGstin = String(settings.societyGstin || '').trim().toUpperCase();
@@ -2426,7 +2771,13 @@ function serializeAdminSettingsForDb(settings: AdminStoreSettings) {
     requireStrictUpiUtr: Boolean(settings.requireStrictUpiUtr),
   };
 
-  const encodedNotice = `[TX_MODE:${mode}][STORE_CFG:${JSON.stringify(storeCfg)}]${
+  const activeLocks = compactCashierLocks(locksOverride ?? memoryStore.cashierLocks);
+  const locksTag =
+    Object.keys(activeLocks).length > 0
+      ? `[CASHIER_LOCKS:${Buffer.from(JSON.stringify(activeLocks), 'utf8').toString('base64url')}]`
+      : '';
+
+  const encodedNotice = `[TX_MODE:${mode}][STORE_CFG:${JSON.stringify(storeCfg)}]${locksTag}${
     cleanNotice ? ` ${cleanNotice}` : ''
   }`;
 
@@ -2441,7 +2792,7 @@ function serializeAdminSettingsForDb(settings: AdminStoreSettings) {
   };
 }
 
-function deserializeAdminSettingsFromDb(data: any): AdminStoreSettings {
+function deserializeAdminSettingsFromDb(data: any, syncLocks = true): AdminStoreSettings {
   const mode = normalizeTransactionMode(data || {});
   const rawNotice = String(data?.emergencyNotice || '');
   let parsedCfg: Record<string, any> = {};
@@ -2453,9 +2804,13 @@ function deserializeAdminSettingsFromDb(data: any): AdminStoreSettings {
       parsedCfg = {};
     }
   }
+  if (syncLocks && typeof data?.emergencyNotice === 'string') {
+    memoryStore.cashierLocks = extractCashierLocksFromNotice(rawNotice);
+  }
   const cleanNotice = rawNotice
     .replace(/^\[TX_MODE:(STOP_ALL|ONLY_SELL|ONLY_PURCHASE|BOTH)\](?:\s*|\n)?/, '')
     .replace(/\[STORE_CFG:\{[\s\S]*?\}\]/g, '')
+    .replace(/\[CASHIER_LOCKS:[A-Za-z0-9_-]+\]/g, '')
     .trim();
 
   return {
@@ -2497,7 +2852,7 @@ export async function getAdminSettings(): Promise<AdminStoreSettings> {
     try {
       const { data, error } = await supabase.from('admin_settings').select('*').eq('id', 1).single();
       if (!error && data) {
-        const normalized = deserializeAdminSettingsFromDb(data);
+        const normalized = deserializeAdminSettingsFromDb(data, true);
         memoryStore.settings = normalized;
         return normalized;
       }
@@ -2505,14 +2860,18 @@ export async function getAdminSettings(): Promise<AdminStoreSettings> {
       console.error('[Supabase Error] getAdminSettings:', e);
     }
   }
-  return deserializeAdminSettingsFromDb(memoryStore.settings);
+  return deserializeAdminSettingsFromDb(memoryStore.settings, false);
 }
 
 export async function updateAdminSettings(settings: AdminStoreSettings): Promise<boolean> {
-  const normalized = deserializeAdminSettingsFromDb(serializeAdminSettingsForDb(settings));
+  const latestLocks = await loadLatestCashierLocks();
+  const normalized = deserializeAdminSettingsFromDb(
+    serializeAdminSettingsForDb(settings, latestLocks),
+    false
+  );
   if (supabase && supabaseStatus.connected) {
     try {
-      const dbRow = serializeAdminSettingsForDb(normalized);
+      const dbRow = serializeAdminSettingsForDb(normalized, latestLocks);
       const { error } = await supabase.from('admin_settings').upsert(dbRow);
       if (error) console.error('[Supabase Error] updateAdminSettings:', error);
     } catch (e) {

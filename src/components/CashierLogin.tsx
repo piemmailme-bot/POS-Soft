@@ -64,6 +64,10 @@ interface CashierLoginProps {
   society: SocietyProfile;
   adminSettings?: AdminStoreSettings;
   onPasswordUpdated: (updatedCashier: CashierUser) => void;
+  onCashierLockStateChange?: (
+    cashierId: string,
+    patch: { failedLoginAttempts: number; isLocked: boolean; lockedAt?: string }
+  ) => void;
   sessionNotice?: string | null;
   cloudOffline?: boolean;
   cloudMessage?: string;
@@ -132,6 +136,7 @@ export const CashierLogin: React.FC<CashierLoginProps> = ({
   society,
   adminSettings,
   onPasswordUpdated,
+  onCashierLockStateChange,
   sessionNotice,
   cloudOffline = false,
   cloudMessage,
@@ -155,6 +160,7 @@ export const CashierLogin: React.FC<CashierLoginProps> = ({
   const [showPassword, setShowPassword] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(sessionNotice || null);
   const [isUnauthorizedEmail, setIsUnauthorizedEmail] = useState<boolean>(false);
+  const [isAccountLockedError, setIsAccountLockedError] = useState<boolean>(false);
   const [supabaseSetupHint, setSupabaseSetupHint] = useState<{
     callbackUrl: string;
     projectRef: string | null;
@@ -437,6 +443,19 @@ export const CashierLogin: React.FC<CashierLoginProps> = ({
     (c) => c.role !== 'System Admin' && c.role !== 'Developer' && c.loginId !== 'admin'
   );
 
+  const matchedTypedCashier = React.useMemo(() => {
+    const key = loginId.trim().toLowerCase();
+    if (!key) return undefined;
+    return cashierStaffList.find(
+      (c) =>
+        (c.loginId || '').trim().toLowerCase() === key ||
+        (c.staffCode || '').trim().toLowerCase() === key
+    );
+  }, [cashierStaffList, loginId]);
+
+  const isSelectedCashierLocked =
+    loginMode === 'cashier' && Boolean(matchedTypedCashier?.isLocked);
+
   const defaultAdmin = cashiers.find(
     (c) => (c.loginId || '').toLowerCase() === 'admin' || c.role === 'System Admin'
   );
@@ -458,6 +477,7 @@ export const CashierLogin: React.FC<CashierLoginProps> = ({
   const handleLogin = async (e: React.FormEvent) => {
     e.preventDefault();
     setErrorMessage(null);
+    setIsAccountLockedError(false);
 
     const activeSession = await getActiveSupabaseSession();
     if (!verifiedGoogle || !activeSession?.access_token) {
@@ -492,11 +512,28 @@ export const CashierLogin: React.FC<CashierLoginProps> = ({
           password,
           resolvedCounter
         );
+        if (data.cashier.id) {
+          onCashierLockStateChange?.(data.cashier.id, {
+            failedLoginAttempts: 0,
+            isLocked: false,
+            lockedAt: undefined,
+          });
+        }
         setSessionToken(data.token);
         onLoginSuccess(data.cashier, resolvedCounter);
         return;
       }
-      if (res.status === 403 && data.unauthorizedEmail) {
+      if (data.cashierId && typeof data.failedLoginAttempts === 'number') {
+        onCashierLockStateChange?.(data.cashierId, {
+          failedLoginAttempts: data.failedLoginAttempts,
+          isLocked: Boolean(data.accountLocked || res.status === 423),
+          lockedAt: data.lockedAt,
+        });
+      }
+      if (res.status === 423 || data.accountLocked) {
+        setIsAccountLockedError(true);
+        setPassword('');
+      } else if (res.status === 403 && data.unauthorizedEmail) {
         await signOutSupabaseAuth();
         setVerifiedGoogle(null);
         setRejectedEmail(data.email || verifiedGoogle.email);
@@ -525,9 +562,14 @@ export const CashierLogin: React.FC<CashierLoginProps> = ({
     const accountSlot = latest.byAccount?.[`cashier:${cashier.loginId.toLowerCase()}`];
     setLoginId(cashier.loginId);
     setSelectedCounter(cashier.assignedCounter);
-    setPassword(accountSlot?.password || '');
+    setPassword(cashier.isLocked ? '' : accountSlot?.password || '');
     setIsUnauthorizedEmail(false);
-    setErrorMessage(null);
+    setIsAccountLockedError(Boolean(cashier.isLocked));
+    setErrorMessage(
+      cashier.isLocked
+        ? 'Account locked after 3 wrong password attempts. Only System Administrator can unlock this account.'
+        : null
+    );
   };
 
   const switchMode = (nextMode: 'cashier' | 'admin') => {
@@ -535,6 +577,7 @@ export const CashierLogin: React.FC<CashierLoginProps> = ({
     const modeSlot = latest.byMode?.[nextMode];
     setLoginMode(nextMode);
     setIsUnauthorizedEmail(false);
+    setIsAccountLockedError(false);
     setErrorMessage(null);
 
     if (nextMode === 'admin') {
@@ -807,6 +850,34 @@ export const CashierLogin: React.FC<CashierLoginProps> = ({
                   </button>
                 </div>
               </div>
+            ) : isAccountLockedError || isSelectedCashierLocked ? (
+              <div className="p-3 bg-rose-50 border-2 border-rose-400 rounded-xl text-rose-950 space-y-2 animate-fadeIn">
+                <div className="flex items-start gap-2.5">
+                  <Lock className="w-4 h-4 text-rose-600 flex-shrink-0 mt-0.5" />
+                  <div className="space-y-0.5 min-w-0">
+                    <div className="text-xs font-extrabold text-rose-900 uppercase tracking-wide">
+                      Cashier Account Locked (3/3 Wrong Attempts)
+                    </div>
+                    <p className="text-[11px] font-semibold text-rose-800 leading-snug">
+                      {errorMessage ||
+                        'This cashier account is locked after 3 wrong password attempts. Only System Administrator can unlock it.'}
+                    </p>
+                  </div>
+                </div>
+                <div className="flex items-center justify-between pt-1.5 border-t border-rose-200/80 gap-2 flex-wrap">
+                  <span className="text-[10px] font-bold text-rose-700">
+                    Admin Console → Cashier Staff Management → Unlock
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => switchMode('admin')}
+                    className="inline-flex items-center gap-1 text-[11px] font-bold text-white bg-black hover:bg-neutral-800 px-2.5 py-1 rounded-lg cursor-pointer"
+                  >
+                    <ShieldAlert className="w-3 h-3 text-amber-400" />
+                    <span>Switch to Admin Login</span>
+                  </button>
+                </div>
+              </div>
             ) : (
               errorMessage && (
                 <div className="p-2 bg-rose-50 border border-rose-200 rounded-lg flex items-start gap-2 text-[11px] text-rose-800 animate-fadeIn">
@@ -914,7 +985,10 @@ export const CashierLogin: React.FC<CashierLoginProps> = ({
                     type="text"
                     autoComplete="username"
                     value={loginId}
-                    onChange={(e) => setLoginId(e.target.value)}
+                    onChange={(e) => {
+                      setLoginId(e.target.value);
+                      setIsAccountLockedError(false);
+                    }}
                     placeholder={loginMode === 'admin' ? 'e.g. admin' : 'e.g. subrata or priya'}
                     className="w-full pl-9 pr-3 py-2 text-xs sm:text-sm bg-neutral-50 border border-neutral-300 rounded-xl focus:bg-white focus:outline-none focus:ring-2 focus:ring-black font-medium"
                     required
@@ -951,12 +1025,15 @@ export const CashierLogin: React.FC<CashierLoginProps> = ({
                     autoComplete="current-password"
                     value={password}
                     onChange={(e) => setPassword(e.target.value)}
+                    disabled={isSelectedCashierLocked}
                     placeholder={
-                      loginMode === 'admin'
+                      isSelectedCashierLocked
+                        ? 'Account locked — contact Admin...'
+                        : loginMode === 'admin'
                         ? 'Enter admin password...'
                         : 'Enter your cashier PIN...'
                     }
-                    className="w-full pl-9 pr-9 py-2 text-xs sm:text-sm bg-neutral-50 border border-neutral-300 rounded-xl focus:bg-white focus:outline-none focus:ring-2 focus:ring-black font-mono-code"
+                    className="w-full pl-9 pr-9 py-2 text-xs sm:text-sm bg-neutral-50 border border-neutral-300 rounded-xl focus:bg-white focus:outline-none focus:ring-2 focus:ring-black font-mono-code disabled:bg-rose-50/70 disabled:text-rose-700 disabled:cursor-not-allowed"
                     required
                   />
                   <button
@@ -994,9 +1071,11 @@ export const CashierLogin: React.FC<CashierLoginProps> = ({
               {/* Submit */}
               <button
                 type="submit"
-                disabled={isLoading || !verifiedGoogle}
+                disabled={isLoading || !verifiedGoogle || isSelectedCashierLocked}
                 className={`w-full py-2.5 active:scale-[0.99] text-white font-bold text-sm rounded-xl flex items-center justify-center gap-2 shadow-lg transition-all ${
-                  !verifiedGoogle
+                  isSelectedCashierLocked
+                    ? 'bg-rose-700 cursor-not-allowed shadow-none'
+                    : !verifiedGoogle
                     ? 'bg-neutral-500 cursor-not-allowed shadow-none'
                     : 'bg-black hover:bg-neutral-800 shadow-black/25 cursor-pointer'
                 }`}
@@ -1006,6 +1085,11 @@ export const CashierLogin: React.FC<CashierLoginProps> = ({
                     <span className="w-4 h-4 border-2 border-white border-t-transparent rounded-full animate-spin"></span>
                     <span>Verifying Authorization...</span>
                   </span>
+                ) : isSelectedCashierLocked ? (
+                  <>
+                    <Lock className="w-4 h-4" />
+                    <span>Account Locked — Admin Unlock Required</span>
+                  </>
                 ) : !verifiedGoogle ? (
                   <>
                     <Lock className="w-4 h-4" />
@@ -1032,26 +1116,45 @@ export const CashierLogin: React.FC<CashierLoginProps> = ({
                   Active Cashier Staff (Click to Autofill ID):
                 </span>
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
-                  {cashierStaffList.map((cashier) => (
-                    <button
-                      key={cashier.id}
-                      type="button"
-                      onClick={() => handleQuickFillCashier(cashier)}
-                      className="p-2 rounded-lg border border-neutral-200 hover:border-black hover:bg-neutral-100/80 flex items-center justify-between text-left transition-colors group cursor-pointer"
-                    >
-                      <div className="min-w-0">
-                        <div className="text-[11px] font-bold text-neutral-900 group-hover:text-black truncate">
-                          {cashier.name}
+                  {cashierStaffList.map((cashier) => {
+                    const locked = Boolean(cashier.isLocked);
+                    const failed = Number(cashier.failedLoginAttempts || 0);
+                    return (
+                      <button
+                        key={cashier.id}
+                        type="button"
+                        onClick={() => handleQuickFillCashier(cashier)}
+                        className={`p-2 rounded-lg border flex items-center justify-between text-left transition-colors group cursor-pointer ${
+                          locked
+                            ? 'border-rose-300 bg-rose-50/70 hover:border-rose-500'
+                            : 'border-neutral-200 hover:border-black hover:bg-neutral-100/80'
+                        }`}
+                      >
+                        <div className="min-w-0">
+                          <div className="text-[11px] font-bold text-neutral-900 group-hover:text-black truncate">
+                            {cashier.name}
+                          </div>
+                          <div className="text-[10px] text-neutral-500 font-mono-code truncate">
+                            ID: <strong className="text-neutral-800">{cashier.loginId}</strong>
+                          </div>
                         </div>
-                        <div className="text-[10px] text-neutral-500 font-mono-code truncate">
-                          ID: <strong className="text-neutral-800">{cashier.loginId}</strong>
-                        </div>
-                      </div>
-                      <span className="text-[9px] font-semibold text-neutral-900 bg-neutral-200/80 px-1.5 py-0.5 rounded flex-shrink-0 ml-1">
-                        {cashier.staffCode}
-                      </span>
-                    </button>
-                  ))}
+                        {locked ? (
+                          <span className="inline-flex items-center gap-0.5 text-[9px] font-extrabold text-rose-700 bg-rose-100 border border-rose-300 px-1.5 py-0.5 rounded flex-shrink-0 ml-1">
+                            <Lock className="w-2.5 h-2.5" />
+                            <span>LOCKED</span>
+                          </span>
+                        ) : failed > 0 ? (
+                          <span className="text-[9px] font-bold text-amber-800 bg-amber-100 border border-amber-300 px-1.5 py-0.5 rounded flex-shrink-0 ml-1">
+                            {failed}/3 wrong
+                          </span>
+                        ) : (
+                          <span className="text-[9px] font-semibold text-neutral-900 bg-neutral-200/80 px-1.5 py-0.5 rounded flex-shrink-0 ml-1">
+                            {cashier.staffCode}
+                          </span>
+                        )}
+                      </button>
+                    );
+                  })}
                 </div>
               </div>
             )}

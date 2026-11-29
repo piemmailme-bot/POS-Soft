@@ -4,6 +4,7 @@ import {
   UserPlus,
   Trash2,
   Lock,
+  Unlock,
   PauseCircle,
   PlayCircle,
   CheckCircle2,
@@ -50,6 +51,7 @@ interface AdminControlPanelProps {
   onAddCashier: (newCashier: Omit<CashierUser, 'id'>) => void;
   onRemoveCashier: (cashierId: string) => void;
   onToggleCashierStatus: (cashierId: string) => void;
+  onUnlockCashier?: (cashierId: string) => Promise<boolean> | boolean | void;
   onResetPassword: (cashierId: string, newPass: string) => void;
   onUpdateAdminSettings: (newSettings: AdminStoreSettings) => void;
   society: SocietyProfile;
@@ -67,6 +69,7 @@ export const AdminControlPanel: React.FC<AdminControlPanelProps> = ({
   onAddCashier,
   onRemoveCashier,
   onToggleCashierStatus,
+  onUnlockCashier,
   onResetPassword,
   onUpdateAdminSettings,
   society,
@@ -79,9 +82,13 @@ export const AdminControlPanel: React.FC<AdminControlPanelProps> = ({
   const [isAddCashierModalOpen, setIsAddCashierModalOpen] = useState(false);
   const [resetPassUser, setResetPassUser] = useState<CashierUser | null>(null);
   const [newPasswordVal, setNewPasswordVal] = useState('');
+  const [unlockingCashierId, setUnlockingCashierId] = useState<string | null>(null);
   const [feedbackMsg, setFeedbackMsg] = useState<string | null>(null);
   const [formError, setFormError] = useState<string | null>(null);
   const visibleCashiers = cashiers.filter((c) => c.role !== 'Developer');
+  const lockedCashiers = visibleCashiers.filter(
+    (c) => c.role !== 'System Admin' && (c.loginId || '').toLowerCase() !== 'admin' && Boolean(c.isLocked)
+  );
 
   // New Cashier Form
   const [newCashier, setNewCashier] = useState({
@@ -320,6 +327,12 @@ export const AdminControlPanel: React.FC<AdminControlPanelProps> = ({
         >
           <Users className="w-4 h-4" />
           <span>Cashier Staff Management ({visibleCashiers.length})</span>
+          {lockedCashiers.length > 0 && (
+            <span className="ml-1 inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-rose-600 text-white text-[10px] font-extrabold">
+              <Lock className="w-2.5 h-2.5" />
+              <span>{lockedCashiers.length} Locked</span>
+            </span>
+          )}
         </button>
 
         <button
@@ -394,6 +407,22 @@ export const AdminControlPanel: React.FC<AdminControlPanelProps> = ({
             </div>
           </div>
 
+          {lockedCashiers.length > 0 && (
+            <div className="p-3 bg-rose-50 border border-rose-300 rounded-xl flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs text-rose-950">
+              <div className="flex items-start gap-2">
+                <Lock className="w-4 h-4 text-rose-600 flex-shrink-0 mt-0.5" />
+                <div>
+                  <div className="font-extrabold text-rose-900">
+                    {lockedCashiers.length} Cashier Account{lockedCashiers.length === 1 ? '' : 's'} Locked (3 Wrong Password Attempts)
+                  </div>
+                  <div className="text-[11px] text-rose-800">
+                    Locked cashiers cannot sign in until you click <strong>Unlock</strong> in the roster below.
+                  </div>
+                </div>
+              </div>
+            </div>
+          )}
+
           {/* Cashiers Table */}
           <div className="overflow-x-auto">
             <table className="w-full text-left text-xs">
@@ -409,10 +438,19 @@ export const AdminControlPanel: React.FC<AdminControlPanelProps> = ({
               </thead>
               <tbody className="divide-y divide-slate-100">
                 {visibleCashiers.map((cashier) => {
-                  const isAdmin = cashier.role === 'System Admin';
+                  const isAdmin =
+                    cashier.role === 'System Admin' ||
+                    (cashier.loginId || '').toLowerCase() === 'admin';
+                  const isLocked = !isAdmin && Boolean(cashier.isLocked);
+                  const failedAttempts = !isAdmin ? Number(cashier.failedLoginAttempts || 0) : 0;
 
                   return (
-                    <tr key={cashier.id} className="hover:bg-slate-50/70 transition-colors">
+                    <tr
+                      key={cashier.id}
+                      className={`transition-colors ${
+                        isLocked ? 'bg-rose-50/50 hover:bg-rose-50' : 'hover:bg-slate-50/70'
+                      }`}
+                    >
                       <td className="py-3 px-4">
                         <div className="font-bold text-slate-900 text-sm leading-tight">
                           {cashier.name}
@@ -445,26 +483,70 @@ export const AdminControlPanel: React.FC<AdminControlPanelProps> = ({
                       </td>
 
                       <td className="py-3 px-4 text-center">
-                        <span
-                          className={`inline-block px-2 py-0.5 rounded-full text-[10px] font-bold ${
-                            cashier.isActive !== false
-                              ? 'bg-emerald-100 text-emerald-800'
-                              : 'bg-rose-100 text-rose-800'
-                          }`}
-                        >
-                          {cashier.isActive !== false ? 'ACTIVE' : 'DEACTIVATED'}
-                        </span>
+                        {isLocked ? (
+                          <div className="inline-flex flex-col items-center gap-0.5">
+                            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded text-[10px] font-extrabold bg-rose-600 text-white">
+                              <Lock className="w-2.5 h-2.5" />
+                              <span>LOCKED (3/3)</span>
+                            </span>
+                            {cashier.lockedAt && (
+                              <span className="text-[9px] text-rose-700 font-mono-code">
+                                {cashier.lockedAt}
+                              </span>
+                            )}
+                          </div>
+                        ) : (
+                          <div className="inline-flex flex-col items-center gap-0.5">
+                            <span
+                              className={`inline-block px-2 py-0.5 rounded text-[10px] font-bold ${
+                                cashier.isActive !== false
+                                  ? 'bg-emerald-100 text-emerald-800'
+                                  : 'bg-rose-100 text-rose-800'
+                              }`}
+                            >
+                              {cashier.isActive !== false ? 'ACTIVE' : 'DEACTIVATED'}
+                            </span>
+                            {failedAttempts > 0 && (
+                              <span className="text-[9px] font-bold text-amber-700">
+                                {failedAttempts}/3 wrong tries
+                              </span>
+                            )}
+                          </div>
+                        )}
                       </td>
 
                       <td className="py-3 px-4 text-right">
-                        <div className="inline-flex items-center gap-1.5">
+                        <div className="inline-flex items-center gap-1.5 flex-wrap justify-end">
+                          {isLocked && onUnlockCashier && (
+                            <button
+                              type="button"
+                              disabled={unlockingCashierId === cashier.id}
+                              onClick={async () => {
+                                setUnlockingCashierId(cashier.id);
+                                try {
+                                  const ok = await onUnlockCashier(cashier.id);
+                                  if (ok !== false) {
+                                    showToast(`Cashier "${cashier.name}" unlocked and ready to sign in.`);
+                                  }
+                                } finally {
+                                  setUnlockingCashierId(null);
+                                }
+                              }}
+                              className="px-2.5 py-1 bg-amber-600 hover:bg-amber-500 text-white rounded-lg text-[11px] font-bold transition-colors flex items-center gap-1 shadow-sm cursor-pointer disabled:opacity-60"
+                              title="Unlock locked cashier account"
+                            >
+                              <Unlock className="w-3 h-3" />
+                              <span>{unlockingCashierId === cashier.id ? 'Unlocking...' : 'Unlock'}</span>
+                            </button>
+                          )}
+
                           <button
                             type="button"
                             onClick={() => {
                               setResetPassUser(cashier);
                               setNewPasswordVal('');
                             }}
-                            className="px-2.5 py-1 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-lg text-[11px] font-semibold transition-colors flex items-center gap-1"
+                            className="px-2.5 py-1 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-lg text-[11px] font-semibold transition-colors flex items-center gap-1 cursor-pointer"
                             title="Reset Password"
                           >
                             <KeyRound className="w-3 h-3 text-slate-500" />
@@ -476,7 +558,7 @@ export const AdminControlPanel: React.FC<AdminControlPanelProps> = ({
                               <button
                                 type="button"
                                 onClick={() => onToggleCashierStatus(cashier.id)}
-                                className="px-2.5 py-1 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-lg text-[11px] font-semibold transition-colors"
+                                className="px-2.5 py-1 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-lg text-[11px] font-semibold transition-colors cursor-pointer"
                               >
                                 {cashier.isActive !== false ? 'Deactivate' : 'Activate'}
                               </button>
@@ -487,7 +569,7 @@ export const AdminControlPanel: React.FC<AdminControlPanelProps> = ({
                                   onRemoveCashier(cashier.id);
                                   showToast(`Cashier "${cashier.name}" removed.`);
                                 }}
-                                className="p-1.5 text-slate-400 hover:text-rose-600 hover:bg-rose-50 rounded-lg transition-colors"
+                                className="p-1.5 text-slate-400 hover:text-rose-600 hover:bg-rose-50 rounded-lg transition-colors cursor-pointer"
                                 title="Remove Cashier"
                               >
                                 <Trash2 className="w-3.5 h-3.5" />

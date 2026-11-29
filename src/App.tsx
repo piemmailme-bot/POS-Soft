@@ -72,6 +72,7 @@ import { FixedAssetRegisterManager } from './components/FixedAssetRegisterManage
 import { GstAnalysisManager } from './components/GstAnalysisManager';
 import { ResetPasswordModal } from './components/ResetPasswordModal';
 import { SplashScreen } from './components/SplashScreen';
+import { WindowLoadingOverlay } from './components/WindowLoadingOverlay';
 import { FillExistingOptions } from './components/FillExistingProductModal';
 import { BulkImportRowInput, BulkImportSummary } from './components/BulkExcelImportModal';
 import { generateUniqueBarcode } from './utils/productImages';
@@ -128,6 +129,20 @@ const SYNC_CHANNEL_NAME = 'nabkul_pos_sync_channel_v1';
 const IDLE_LOGOUT_MS = 30 * 60 * 1000; // Auto-logout after 30 minutes of user inactivity
 const IDLE_WARNING_MS = 60 * 1000; // Show warning modal during the final 60 seconds
 
+const TAB_WINDOW_TITLES: Record<AppTabId, string> = {
+  pos: 'Smart POS & Billing',
+  inventory: 'Inventory & Stock Register',
+  suppliers: 'Supplier Master & Ledger',
+  ledger: 'Daily Sales Ledger',
+  drawer: 'Cash Drawer (Z-Report)',
+  invoices: 'Invoice Analytics Hub',
+  purchase_summary: 'Purchase Summary',
+  balance_sheet: 'Balance Sheet & Final Accounts',
+  fixed_assets: 'Fixed Asset Register',
+  gst_analysis: 'GST Analysis & GSTR Reports',
+  admin: 'Admin Control Panel',
+};
+
 export default function App() {
   // 8-second opening splash screen with society emblem
   const [showSplash, setShowSplash] = useState(true);
@@ -144,6 +159,20 @@ export default function App() {
   // Navigation
   const [activeTab, setActiveTab] = useState<AppTabId>('pos');
   const [isMobileSidebarOpen, setIsMobileSidebarOpen] = useState(false);
+
+  // Per-window blocking 0% -> 100% loader
+  const [windowLoader, setWindowLoader] = useState<{
+    visible: boolean;
+    title: string;
+    progress: number;
+    stage: string;
+  }>({
+    visible: false,
+    title: '',
+    progress: 0,
+    stage: '',
+  });
+  const windowLoadSeqRef = useRef(0);
 
   // All database state is loaded directly from Supabase tables (no localStorage or temporary cache)
   const [categories, setCategories] = useState<string[]>(CATEGORIES);
@@ -258,137 +287,209 @@ export default function App() {
     } catch {}
   }, []);
 
-  // Data Fetching from Database Backend API
-  const reloadStoreData = useCallback(async (options?: { syncCloud?: boolean }): Promise<boolean> => {
-    await checkCloudStorageStatus(false);
-    if (!getSessionToken()) return false;
-    try {
-      if (options?.syncCloud) {
-        await authFetch('/api/supabase/refresh', { cache: 'no-store' }).catch(() => null);
-      }
+  // Data Fetching from Database Backend API with real per-endpoint progress tracking
+  const reloadStoreData = useCallback(
+    async (options?: {
+      syncCloud?: boolean;
+      onProgress?: (percent: number, stage: string) => void;
+    }): Promise<boolean> => {
+      const report = options?.onProgress;
+      const totalSteps = 1 + (options?.syncCloud ? 1 : 0) + 14;
+      let completedSteps = 0;
 
-      const [
-        dataProducts,
-        dataLedger,
-        dataCashiers,
-        dataSettings,
-        dataCategories,
-        dataAuditLogs,
-        dataLoosePackets,
-        dataPurchases,
-        dataGstPayments,
-        dataAccountVouchers,
-        dataParties,
-        dataReturnNotes,
-        dataFixedAssets,
-        dataDrawerClosings,
-      ] = await Promise.all([
-        api.get<Product[]>('/products').catch(() => null),
-        api.get<SaleTransactionItem[]>('/ledger').catch(() => null),
-        api.get<CashierUser[]>('/cashiers').catch(() => null),
-        api.get<AdminStoreSettings>('/settings').catch(() => null),
-        api.get<string[]>('/categories').catch(() => null),
-        api.get<AdminAuditLog[]>('/audit-logs').catch(() => null),
-        api.get<LoosePacket[]>('/loose-packets').catch(() => null),
-        api.get<PurchaseTransaction[]>('/purchases').catch(() => null),
-        api.get<GstGovtPayment[]>('/gst-payments').catch(() => null),
-        api.get<AccountLedgerVoucher[]>('/account-vouchers').catch(() => null),
-        api.get<PartyAccount[]>('/parties').catch(() => null),
-        api.get<ReturnNote[]>('/return-notes').catch(() => null),
-        api.get<FixedAsset[]>('/fixed-assets').catch(() => null),
-        api.get<DailyDrawerClosing[]>('/drawer-closings').catch(() => null),
-      ]);
-
-      if (Array.isArray(dataProducts)) {
-        setProducts(dataProducts);
-        const productById = new Map<number, Product>(
-          dataProducts.map((p) => [Number(p.id), p])
-        );
-        setCart((prevCart) =>
-          prevCart.map((item) => {
-            const latest = productById.get(Number(item.product.id));
-            return latest ? { ...item, product: latest } : item;
-          })
-        );
-      }
-      if (Array.isArray(dataLedger)) {
-        let finalLedger = dataLedger;
-
-        // Preserve any in-flight checkout invoices while /api/ledger finishes syncing
-        const seenFinalInv = new Set(finalLedger.map((it) => String(it.invoiceNo || '')));
-        const pendingExtras: SaleTransactionItem[] = [];
-        pendingSaleItemsRef.current.forEach((itemsList, invKey) => {
-          if (!seenFinalInv.has(invKey)) {
-            pendingExtras.push(...itemsList);
-          }
+      const trackStep = <T,>(promise: Promise<T>, stageLabel: string): Promise<T> =>
+        promise.finally(() => {
+          completedSteps += 1;
+          const pct = Math.min(99, Math.round((completedSteps / totalSteps) * 100));
+          report?.(pct, stageLabel);
         });
-        if (pendingExtras.length > 0) {
-          finalLedger = [...pendingExtras, ...finalLedger];
+
+      report?.(4, 'Verifying cloud database...');
+      await trackStep(checkCloudStorageStatus(false), 'Cloud storage connected');
+      if (!getSessionToken()) return false;
+      try {
+        if (options?.syncCloud) {
+          await trackStep(
+            authFetch('/api/supabase/refresh', { cache: 'no-store' }).catch(() => null),
+            'Refreshing cloud cache...'
+          );
         }
 
-        const sorted = [...finalLedger].sort((a, b) => {
-          const dateCmp = String(b.saleDate || '').localeCompare(String(a.saleDate || ''));
-          if (dateCmp !== 0) return dateCmp;
-          return Number(b.saleItemId || 0) - Number(a.saleItemId || 0);
-        });
-        setLedger(sorted);
-      }
-      if (dataCashiers && Array.isArray(dataCashiers) && dataCashiers.length > 0) {
-        setCashiers(dataCashiers);
-      }
-      if (dataSettings && typeof dataSettings === 'object' && Object.keys(dataSettings).length > 0) {
-        setAdminSettings(dataSettings);
-      }
-      if (Array.isArray(dataCategories)) {
-        setCategories(dataCategories);
-      }
-      if (Array.isArray(dataAuditLogs)) {
-        setAuditLogs(dataAuditLogs);
-      }
-      if (Array.isArray(dataLoosePackets)) {
-        setLoosePackets(dataLoosePackets);
-      }
-      if (Array.isArray(dataPurchases)) {
-        const sortedPurchases = [...dataPurchases].sort((a, b) => {
-          const cmp = String(b.purchaseDate || '').localeCompare(String(a.purchaseDate || ''));
-          return cmp !== 0 ? cmp : String(b.id).localeCompare(String(a.id));
-        });
-        setPurchaseTransactions(sortedPurchases);
-      }
-      if (Array.isArray(dataGstPayments)) {
-        const sortedGst = [...dataGstPayments].sort((a, b) => {
-          const cmp = String(b.paymentDate || '').localeCompare(String(a.paymentDate || ''));
-          return cmp !== 0 ? cmp : String(b.id).localeCompare(String(a.id));
-        });
-        setGstPayments(sortedGst);
-      }
-      if (Array.isArray(dataAccountVouchers)) {
-        const sortedVouchers = [...dataAccountVouchers].sort((a, b) => {
-          const cmp = String(b.voucherDate || '').localeCompare(String(a.voucherDate || ''));
-          return cmp !== 0 ? cmp : String(b.id).localeCompare(String(a.id));
-        });
-        setAccountVouchers(sortedVouchers);
-      }
-      if (Array.isArray(dataParties)) {
-        setPartyAccounts(dataParties);
-      }
-      if (Array.isArray(dataReturnNotes)) {
-        setReturnNotes(dataReturnNotes);
-      }
-      if (Array.isArray(dataFixedAssets)) {
-        setFixedAssets(dataFixedAssets);
-      }
-      if (Array.isArray(dataDrawerClosings)) {
-        setDrawerClosings(dataDrawerClosings);
-      }
+        const [
+          dataProducts,
+          dataLedger,
+          dataCashiers,
+          dataSettings,
+          dataCategories,
+          dataAuditLogs,
+          dataLoosePackets,
+          dataPurchases,
+          dataGstPayments,
+          dataAccountVouchers,
+          dataParties,
+          dataReturnNotes,
+          dataFixedAssets,
+          dataDrawerClosings,
+        ] = await Promise.all([
+          trackStep(api.get<Product[]>('/products').catch(() => null), 'Loading products & stock...'),
+          trackStep(api.get<SaleTransactionItem[]>('/ledger').catch(() => null), 'Loading sales ledger...'),
+          trackStep(api.get<CashierUser[]>('/cashiers').catch(() => null), 'Loading staff directory...'),
+          trackStep(api.get<AdminStoreSettings>('/settings').catch(() => null), 'Loading store settings...'),
+          trackStep(api.get<string[]>('/categories').catch(() => null), 'Loading product categories...'),
+          trackStep(api.get<AdminAuditLog[]>('/audit-logs').catch(() => null), 'Loading audit history...'),
+          trackStep(api.get<LoosePacket[]>('/loose-packets').catch(() => null), 'Loading loose packets...'),
+          trackStep(api.get<PurchaseTransaction[]>('/purchases').catch(() => null), 'Loading purchase register...'),
+          trackStep(api.get<GstGovtPayment[]>('/gst-payments').catch(() => null), 'Loading GST challans...'),
+          trackStep(
+            api.get<AccountLedgerVoucher[]>('/account-vouchers').catch(() => null),
+            'Loading account vouchers...'
+          ),
+          trackStep(api.get<PartyAccount[]>('/parties').catch(() => null), 'Loading suppliers & members...'),
+          trackStep(api.get<ReturnNote[]>('/return-notes').catch(() => null), 'Loading return notes...'),
+          trackStep(api.get<FixedAsset[]>('/fixed-assets').catch(() => null), 'Loading fixed assets...'),
+          trackStep(
+            api.get<DailyDrawerClosing[]>('/drawer-closings').catch(() => null),
+            'Loading Z-Report closings...'
+          ),
+        ]);
 
-      setRefreshNonce((prev) => prev + 1);
-      return Boolean(Array.isArray(dataProducts) || Array.isArray(dataLedger));
-    } catch (error) {
-      console.warn('Backend API notice:', error);
-      return false;
-    }
-  }, [checkCloudStorageStatus]);
+        if (Array.isArray(dataProducts)) {
+          setProducts(dataProducts);
+          const productById = new Map<number, Product>(
+            dataProducts.map((p) => [Number(p.id), p])
+          );
+          setCart((prevCart) =>
+            prevCart.map((item) => {
+              const latest = productById.get(Number(item.product.id));
+              return latest ? { ...item, product: latest } : item;
+            })
+          );
+        }
+        if (Array.isArray(dataLedger)) {
+          let finalLedger = dataLedger;
+
+          // Preserve any in-flight checkout invoices while /api/ledger finishes syncing
+          const seenFinalInv = new Set(finalLedger.map((it) => String(it.invoiceNo || '')));
+          const pendingExtras: SaleTransactionItem[] = [];
+          pendingSaleItemsRef.current.forEach((itemsList, invKey) => {
+            if (!seenFinalInv.has(invKey)) {
+              pendingExtras.push(...itemsList);
+            }
+          });
+          if (pendingExtras.length > 0) {
+            finalLedger = [...pendingExtras, ...finalLedger];
+          }
+
+          const sorted = [...finalLedger].sort((a, b) => {
+            const dateCmp = String(b.saleDate || '').localeCompare(String(a.saleDate || ''));
+            if (dateCmp !== 0) return dateCmp;
+            return Number(b.saleItemId || 0) - Number(a.saleItemId || 0);
+          });
+          setLedger(sorted);
+        }
+        if (dataCashiers && Array.isArray(dataCashiers) && dataCashiers.length > 0) {
+          setCashiers(dataCashiers);
+        }
+        if (dataSettings && typeof dataSettings === 'object' && Object.keys(dataSettings).length > 0) {
+          setAdminSettings(dataSettings);
+        }
+        if (Array.isArray(dataCategories)) {
+          setCategories(dataCategories);
+        }
+        if (Array.isArray(dataAuditLogs)) {
+          setAuditLogs(dataAuditLogs);
+        }
+        if (Array.isArray(dataLoosePackets)) {
+          setLoosePackets(dataLoosePackets);
+        }
+        if (Array.isArray(dataPurchases)) {
+          const sortedPurchases = [...dataPurchases].sort((a, b) => {
+            const cmp = String(b.purchaseDate || '').localeCompare(String(a.purchaseDate || ''));
+            return cmp !== 0 ? cmp : String(b.id).localeCompare(String(a.id));
+          });
+          setPurchaseTransactions(sortedPurchases);
+        }
+        if (Array.isArray(dataGstPayments)) {
+          const sortedGst = [...dataGstPayments].sort((a, b) => {
+            const cmp = String(b.paymentDate || '').localeCompare(String(a.paymentDate || ''));
+            return cmp !== 0 ? cmp : String(b.id).localeCompare(String(a.id));
+          });
+          setGstPayments(sortedGst);
+        }
+        if (Array.isArray(dataAccountVouchers)) {
+          const sortedVouchers = [...dataAccountVouchers].sort((a, b) => {
+            const cmp = String(b.voucherDate || '').localeCompare(String(a.voucherDate || ''));
+            return cmp !== 0 ? cmp : String(b.id).localeCompare(String(a.id));
+          });
+          setAccountVouchers(sortedVouchers);
+        }
+        if (Array.isArray(dataParties)) {
+          setPartyAccounts(dataParties);
+        }
+        if (Array.isArray(dataReturnNotes)) {
+          setReturnNotes(dataReturnNotes);
+        }
+        if (Array.isArray(dataFixedAssets)) {
+          setFixedAssets(dataFixedAssets);
+        }
+        if (Array.isArray(dataDrawerClosings)) {
+          setDrawerClosings(dataDrawerClosings);
+        }
+
+        setRefreshNonce((prev) => prev + 1);
+        report?.(100, 'Window ready');
+        return Boolean(Array.isArray(dataProducts) || Array.isArray(dataLedger));
+      } catch (error) {
+        console.warn('Backend API notice:', error);
+        return false;
+      }
+    },
+    [checkCloudStorageStatus]
+  );
+
+  const runWindowLoad = useCallback(
+    async (title: string, options?: { syncCloud?: boolean }): Promise<boolean> => {
+      const seq = ++windowLoadSeqRef.current;
+      setWindowLoader({
+        visible: true,
+        title,
+        progress: 5,
+        stage: 'Connecting to database...',
+      });
+
+      let ok = false;
+      try {
+        ok = await reloadStoreData({
+          syncCloud: options?.syncCloud,
+          onProgress: (percent, stage) => {
+            if (windowLoadSeqRef.current !== seq) return;
+            setWindowLoader((prev) => ({
+              ...prev,
+              visible: true,
+              title,
+              progress: Math.max(prev.progress, percent),
+              stage,
+            }));
+          },
+        });
+      } finally {
+        if (windowLoadSeqRef.current === seq) {
+          setWindowLoader({
+            visible: true,
+            title,
+            progress: 100,
+            stage: 'Window ready',
+          });
+          await new Promise<void>((resolve) => window.setTimeout(resolve, 260));
+          if (windowLoadSeqRef.current === seq) {
+            setWindowLoader((prev) => ({ ...prev, visible: false }));
+          }
+        }
+      }
+      return ok;
+    },
+    [reloadStoreData]
+  );
 
   const handleAddGstPayment = useCallback(
     async (paymentInput: Omit<GstGovtPayment, 'id' | 'performedBy'>): Promise<boolean> => {
@@ -782,7 +883,9 @@ export default function App() {
     isRefreshingRef.current = true;
     setIsRefreshingStore(true);
     try {
-      const ok = await reloadStoreData({ syncCloud: true });
+      const ok = await runWindowLoad(TAB_WINDOW_TITLES[activeTab] || 'Workspace Sync', {
+        syncCloud: true,
+      });
       notifyOtherWindows('MANUAL_REFRESH', false);
       const timeStr = new Date().toLocaleTimeString('en-IN', {
         hour: '2-digit',
@@ -805,37 +908,74 @@ export default function App() {
       isRefreshingRef.current = false;
       setIsRefreshingStore(false);
     }
-  }, [reloadStoreData, notifyOtherWindows]);
+  }, [runWindowLoad, activeTab, notifyOtherWindows]);
 
-  // Pre-login public bootstrap: fetch staff selector list and store transaction notice without bypassing auth
+  // Pre-login public bootstrap: fetch staff selector list, cloud status, and store settings to 100% before enabling login
   useEffect(() => {
-    if (currentCashier) return;
+    if (currentCashier || showSplash) return;
     let active = true;
+    const seq = ++windowLoadSeqRef.current;
+
+    setWindowLoader({
+      visible: true,
+      title: 'Staff Login Portal',
+      progress: 10,
+      stage: 'Checking cloud connection...',
+    });
+
+    let done = 0;
+    const bump = (stage: string) => {
+      if (!active || windowLoadSeqRef.current !== seq) return;
+      done += 1;
+      const pct = Math.min(99, Math.round((done / 3) * 100));
+      setWindowLoader((prev) => ({
+        ...prev,
+        visible: true,
+        title: 'Staff Login Portal',
+        progress: Math.max(prev.progress, pct),
+        stage,
+      }));
+    };
+
     Promise.all([
+      checkCloudStorageStatus(false).finally(() => bump('Cloud storage checked')),
       fetchWithWakeupRetry('/api/cashiers', { cache: 'no-store' }, 2)
         .then((r) => (r.ok ? r.json() : null))
-        .catch(() => null),
+        .catch(() => null)
+        .finally(() => bump('Loaded staff directory')),
       fetchWithWakeupRetry('/api/settings', { cache: 'no-store' }, 2)
         .then((r) => (r.ok ? r.json() : null))
-        .catch(() => null),
-    ]).then(([dataCashiers, dataSettings]) => {
-      if (!active) return;
+        .catch(() => null)
+        .finally(() => bump('Loaded store configuration')),
+    ]).then(([, dataCashiers, dataSettings]) => {
+      if (!active || windowLoadSeqRef.current !== seq) return;
       if (Array.isArray(dataCashiers) && dataCashiers.length > 0) {
         setCashiers(dataCashiers);
       }
       if (dataSettings && typeof dataSettings === 'object' && Object.keys(dataSettings).length > 0) {
         setAdminSettings(dataSettings);
       }
+      setWindowLoader({
+        visible: true,
+        title: 'Staff Login Portal',
+        progress: 100,
+        stage: 'Window ready',
+      });
+      window.setTimeout(() => {
+        if (active && windowLoadSeqRef.current === seq) {
+          setWindowLoader((prev) => ({ ...prev, visible: false }));
+        }
+      }, 240);
     });
+
     return () => {
       active = false;
     };
-  }, [currentCashier]);
+  }, [currentCashier, showSplash, checkCloudStorageStatus]);
 
-  // Authenticated workspace bootstrap + live email-authorization & logged-in position enforcement
+  // Authenticated workspace live email-authorization & logged-in position enforcement
   useEffect(() => {
     if (!currentCashier) return;
-    reloadStoreData({ syncCloud: true });
 
     const forceSignOutWithReason = (reason?: string) => {
       clearSessionToken();
@@ -919,6 +1059,7 @@ export default function App() {
   const handleOpenBarcodePrint = (product?: Product | null) => {
     setBarcodePrintSelectedProduct(product || null);
     setIsBarcodePrintOpen(true);
+    void runWindowLoad('Barcode Label Printer', { syncCloud: false });
   };
 
   const addAuditLog = (action: string, details: string) => {
@@ -1136,6 +1277,54 @@ export default function App() {
       setCurrentCashier(updatedCashier);
     }
     reloadStoreData();
+  };
+
+  const handleCashierLockStateChange = (
+    cashierId: string,
+    patch: { failedLoginAttempts: number; isLocked: boolean; lockedAt?: string }
+  ) => {
+    setCashiers((prev) =>
+      prev.map((c) =>
+        c.id === cashierId
+          ? {
+              ...c,
+              failedLoginAttempts: patch.failedLoginAttempts,
+              isLocked: patch.isLocked,
+              lockedAt: patch.isLocked ? patch.lockedAt : undefined,
+            }
+          : c
+      )
+    );
+  };
+
+  const handleUnlockCashier = async (cashierId: string): Promise<boolean> => {
+    try {
+      const res = await authFetch(`/api/cashiers/${encodeURIComponent(cashierId)}/unlock`, {
+        method: 'POST',
+      });
+      const data = await res.json();
+      if (!res.ok || !data.success) {
+        console.warn('Unlock cashier failed:', data?.message || res.statusText);
+        return false;
+      }
+      setCashiers((prev) =>
+        prev.map((c) =>
+          c.id === cashierId
+            ? {
+                ...(data.cashier || c),
+                failedLoginAttempts: 0,
+                isLocked: false,
+                lockedAt: undefined,
+              }
+            : c
+        )
+      );
+      reloadStoreData();
+      return true;
+    } catch (err) {
+      console.error('Error unlocking cashier:', err);
+      return false;
+    }
   };
 
   const handleResetPassword = (cashierId: string, newPass: string) => {
@@ -2266,34 +2455,55 @@ export default function App() {
     }
   }, [currentCashier, isAdmin, activeTab]);
 
-  // Keep active window synchronized with live DB whenever tab changes
+  // Load & lock every workspace window until 100% synchronized with live DB whenever tab changes or user logs in
   useEffect(() => {
     if (!currentCashier) return;
-    if (
-      activeTab === 'pos' ||
-      activeTab === 'inventory' ||
+    const needsCloudSync =
       activeTab === 'suppliers' ||
-      activeTab === 'ledger' ||
-      activeTab === 'invoices' ||
-      activeTab === 'purchase_summary' ||
       activeTab === 'balance_sheet' ||
       activeTab === 'fixed_assets' ||
       activeTab === 'gst_analysis' ||
-      activeTab === 'admin'
-    ) {
-      reloadStoreData({
-        syncCloud:
-          activeTab === 'suppliers' ||
-          activeTab === 'balance_sheet' ||
-          activeTab === 'fixed_assets' ||
-          activeTab === 'gst_analysis' ||
-          activeTab === 'invoices' ||
-          activeTab === 'admin',
-      });
-    }
-  }, [activeTab, currentCashier, reloadStoreData]);
+      activeTab === 'invoices' ||
+      activeTab === 'drawer' ||
+      activeTab === 'admin';
+
+    void runWindowLoad(TAB_WINDOW_TITLES[activeTab] || 'Workspace', {
+      syncCloud: needsCloudSync,
+    });
+  }, [activeTab, currentCashier, runWindowLoad]);
 
   const isCloudLocked = Boolean(currentCashier) && cloudStatus.checked && !cloudStatus.connected;
+  const isWindowBusy = windowLoader.visible;
+
+  // Strictly block all keyboard/mouse/submit input while a window is loading (< 100%)
+  useEffect(() => {
+    if (!isWindowBusy) return;
+
+    if (document.activeElement instanceof HTMLElement) {
+      document.activeElement.blur();
+    }
+
+    const blockWhileLoading = (e: Event) => {
+      e.preventDefault();
+      e.stopPropagation();
+    };
+
+    window.addEventListener('keydown', blockWhileLoading, true);
+    window.addEventListener('keypress', blockWhileLoading, true);
+    window.addEventListener('keyup', blockWhileLoading, true);
+    window.addEventListener('submit', blockWhileLoading, true);
+    window.addEventListener('mousedown', blockWhileLoading, true);
+    window.addEventListener('click', blockWhileLoading, true);
+
+    return () => {
+      window.removeEventListener('keydown', blockWhileLoading, true);
+      window.removeEventListener('keypress', blockWhileLoading, true);
+      window.removeEventListener('keyup', blockWhileLoading, true);
+      window.removeEventListener('submit', blockWhileLoading, true);
+      window.removeEventListener('mousedown', blockWhileLoading, true);
+      window.removeEventListener('click', blockWhileLoading, true);
+    };
+  }, [isWindowBusy]);
 
   // When Cloud Storage is not active, close active checkout/scanner modals, blur active inputs, and block any keyboard/barcode/submit events in background windows
   useEffect(() => {
@@ -2353,7 +2563,7 @@ export default function App() {
       <SplashScreen
         societyName={society.name}
         address="Village : Berachampa · Dist. North 24 Parganas"
-        durationMs={1800}
+        durationMs={1400}
         onComplete={handleSplashComplete}
       />
     );
@@ -2361,35 +2571,50 @@ export default function App() {
 
   if (!currentCashier) {
     return (
-      <CashierLogin
-        cashiers={cashiers}
-        society={society}
-        onLoginSuccess={handleLoginSuccess}
-        adminSettings={adminSettings}
-        onPasswordUpdated={handlePasswordUpdated}
-        sessionNotice={sessionNotice}
-        cloudOffline={cloudStatus.checked && !cloudStatus.connected}
-        cloudMessage={cloudStatus.message}
-        onRetryCloud={() => checkCloudStorageStatus(true)}
-      />
+      <div className="relative min-h-screen">
+        <div
+          inert={isWindowBusy ? true : undefined}
+          aria-hidden={isWindowBusy}
+          className={isWindowBusy ? 'pointer-events-none select-none' : ''}
+        >
+          <CashierLogin
+            cashiers={cashiers}
+            society={society}
+            onLoginSuccess={handleLoginSuccess}
+            adminSettings={adminSettings}
+            onPasswordUpdated={handlePasswordUpdated}
+            onCashierLockStateChange={handleCashierLockStateChange}
+            sessionNotice={sessionNotice}
+            cloudOffline={cloudStatus.checked && !cloudStatus.connected}
+            cloudMessage={cloudStatus.message}
+            onRetryCloud={() => checkCloudStorageStatus(true)}
+          />
+        </div>
+        <WindowLoadingOverlay
+          visible={windowLoader.visible}
+          title={windowLoader.title}
+          progress={windowLoader.progress}
+          stage={windowLoader.stage}
+        />
+      </div>
     );
   }
 
   const handleReconnectCloudStorage = async () => {
     const reconnected = await checkCloudStorageStatus(true);
     if (reconnected) {
-      await reloadStoreData({ syncCloud: true });
+      await runWindowLoad(TAB_WINDOW_TITLES[activeTab] || 'Cloud Sync', { syncCloud: true });
     }
   };
 
   return (
     <div className="min-h-screen bg-slate-100/70 text-slate-900 flex flex-col font-sans relative">
-      {/* Entire Workspace & Active Windows Wrapper — completely disabled (inert + pointer-events-none) when Cloud Storage is Not Active */}
+      {/* Entire Workspace & Active Windows Wrapper — completely disabled (inert + pointer-events-none) when Cloud Storage is Not Active or while Window is Loading (< 100%) */}
       <div
-        inert={isCloudLocked ? true : undefined}
-        aria-hidden={isCloudLocked}
+        inert={isCloudLocked || isWindowBusy ? true : undefined}
+        aria-hidden={isCloudLocked || isWindowBusy}
         className={`min-h-screen flex flex-col flex-1 ${
-          isCloudLocked ? 'pointer-events-none select-none overflow-hidden' : ''
+          isCloudLocked || isWindowBusy ? 'pointer-events-none select-none overflow-hidden' : ''
         }`}
       >
         {/* Top Navbar (only attached menus kept: Smart POS & Billing, Scan QR / Barcode, Refresh) */}
@@ -2401,10 +2626,18 @@ export default function App() {
           onOpenScanner={() => {
             if (!ensureCloudStorageActive()) return;
             setIsScannerOpen(true);
+            void runWindowLoad('Product Barcode & QR Reader', { syncCloud: false });
           }}
           currentCashier={currentCashier}
           adminSettings={adminSettings}
-          onOpenCloudBackup={isAdmin ? () => setIsBackupOpen(true) : undefined}
+          onOpenCloudBackup={
+            isAdmin
+              ? () => {
+                  setIsBackupOpen(true);
+                  void runWindowLoad('Cloud Storage Settings', { syncCloud: false });
+                }
+              : undefined
+          }
           onRefreshAll={handleGlobalRefresh}
           isRefreshingAll={isRefreshingStore}
           refreshNonce={refreshNonce}
@@ -2435,10 +2668,12 @@ export default function App() {
               onOpenScanner={() => {
                 if (!ensureCloudStorageActive()) return;
                 setIsScannerOpen(true);
+                void runWindowLoad('Product Barcode & QR Reader', { syncCloud: false });
               }}
               onOpenWeighingStation={() => {
                 if (!ensureCloudStorageActive()) return;
                 setIsWeighingStationOpen(true);
+                void runWindowLoad('Loose Weighing & Packet Station', { syncCloud: false });
               }}
               onOpenProductQr={(product) => setSelectedProductForQr(product)}
               onProceedToPayment={handleProceedToPayment}
@@ -2462,6 +2697,9 @@ export default function App() {
               categories={categories}
               onRefreshAll={handleGlobalRefresh}
               isRefreshingAll={isRefreshingStore}
+              onWindowLoadSync={(windowTitle) => {
+                void runWindowLoad(windowTitle, { syncCloud: false });
+              }}
             />
           )}
 
@@ -2614,6 +2852,7 @@ export default function App() {
               onAddCashier={handleAddCashier}
               onRemoveCashier={handleRemoveCashier}
               onToggleCashierStatus={handleToggleCashierStatus}
+              onUnlockCashier={handleUnlockCashier}
               onResetPassword={handleResetPassword}
               onUpdateAdminSettings={handleUpdateAdminSettings}
               society={society}
@@ -2955,6 +3194,14 @@ export default function App() {
           </div>
         </div>
       )}
+
+      {/* Blocking 0% -> 100% Window Loading Gate */}
+      <WindowLoadingOverlay
+        visible={windowLoader.visible}
+        title={windowLoader.title}
+        progress={windowLoader.progress}
+        stage={windowLoader.stage}
+      />
     </div>
   );
 }

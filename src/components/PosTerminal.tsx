@@ -108,6 +108,7 @@ interface PosTerminalProps {
   onResumeHeldBill?: (billId: string) => void;
   onDeleteHeldBill?: (billId: string) => void;
   onDiscardHeldBill?: (billId: string) => void;
+  onWindowLoadSync?: (windowTitle: string) => void;
 }
 
 export const PosTerminal: React.FC<PosTerminalProps> = ({
@@ -142,6 +143,7 @@ export const PosTerminal: React.FC<PosTerminalProps> = ({
   onResumeHeldBill,
   onDeleteHeldBill: propOnDeleteHeldBill,
   onDiscardHeldBill,
+  onWindowLoadSync,
 }) => {
   const onDeleteHeldBill = propOnDeleteHeldBill || onDiscardHeldBill;
   const [selectedCategory, setSelectedCategory] = useState('All Items');
@@ -155,6 +157,12 @@ export const PosTerminal: React.FC<PosTerminalProps> = ({
   const [directScaleProductId, setDirectScaleProductId] = useState<number | undefined>(undefined);
   const [showHeldList, setShowHeldList] = useState(false);
   const searchInputRef = useRef<HTMLInputElement | null>(null);
+
+  useEffect(() => {
+    if (isDirectScaleOpen && onWindowLoadSync) {
+      onWindowLoadSync('Direct Loose Scale & Billing');
+    }
+  }, [isDirectScaleOpen, onWindowLoadSync]);
 
   const sourceParties = parties.length > 0 ? parties : members;
   const memberParties = sourceParties.filter((p) => p.partyType === 'MEMBER' && p.isActive !== false);

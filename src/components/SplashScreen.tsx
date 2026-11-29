@@ -13,46 +13,55 @@ export const SOCIETY_LOGO_SRC = '/assets/society-logo.png';
 export const SplashScreen: React.FC<SplashScreenProps> = ({
   societyName = 'Deganga CADPFSCS Ltd',
   address = 'Village : Berachampa · Dist. North 24 Parganas',
-  durationMs = 8000,
+  durationMs = 1500,
   onComplete,
 }) => {
+  const [progress, setProgress] = useState(0);
   const [isExiting, setIsExiting] = useState(false);
   const [imgFailed, setImgFailed] = useState(false);
 
   useEffect(() => {
-    const fadeOutAt = Math.max(0, durationMs - 220);
-    const fadeTimer = window.setTimeout(() => {
-      setIsExiting(true);
-    }, fadeOutAt);
+    const startTime = performance.now();
+    let rafId = 0;
+    let exitTimer = 0;
+    let completeTimer = 0;
+    let finished = false;
 
-    const completeTimer = window.setTimeout(() => {
-      onComplete();
-    }, durationMs);
+    const tick = (now: number) => {
+      const elapsed = now - startTime;
+      const pct = Math.min(100, Math.round((elapsed / Math.max(300, durationMs)) * 100));
+      setProgress(pct);
 
-    const handleKeySkip = (e: KeyboardEvent) => {
-      if (e.key === 'Enter' || e.key === 'Escape' || e.key === ' ') {
-        onComplete();
+      if (pct < 100) {
+        rafId = window.requestAnimationFrame(tick);
+      } else if (!finished) {
+        finished = true;
+        exitTimer = window.setTimeout(() => {
+          setIsExiting(true);
+        }, 120);
+        completeTimer = window.setTimeout(() => {
+          onComplete();
+        }, 320);
       }
     };
-    window.addEventListener('keydown', handleKeySkip);
+
+    rafId = window.requestAnimationFrame(tick);
 
     return () => {
-      window.clearTimeout(fadeTimer);
+      window.cancelAnimationFrame(rafId);
+      window.clearTimeout(exitTimer);
       window.clearTimeout(completeTimer);
-      window.removeEventListener('keydown', handleKeySkip);
     };
   }, [durationMs, onComplete]);
 
   return (
     <div
-      onClick={onComplete}
-      className={`fixed inset-0 z-[100] bg-[#14171c] text-white flex flex-col items-center justify-center p-6 select-none cursor-pointer transition-opacity duration-200 ease-out ${
+      className={`fixed inset-0 z-[100] bg-[#14171c] text-white flex flex-col items-center justify-center p-6 select-none transition-opacity duration-200 ease-out ${
         isExiting ? 'opacity-0 pointer-events-none' : 'opacity-100'
       }`}
       role="status"
       aria-live="polite"
-      aria-label={`Loading ${societyName}`}
-      title="Click anywhere or press Enter to skip"
+      aria-label={`Loading ${societyName}: ${progress}%`}
     >
       {/* Subtle centered ambient glow tuned to emblem green & gold */}
       <div
@@ -97,13 +106,26 @@ export const SplashScreen: React.FC<SplashScreenProps> = ({
           {address}
         </p>
 
-        {/* Loading Bar */}
+        {/* 0% - 100% Loading Bar */}
         <div className="mt-8 w-64 sm:w-72">
-          <div className="h-1.5 w-full rounded-full bg-slate-800/90 overflow-hidden border border-slate-700/60">
-            <div className="h-full w-full origin-left bg-gradient-to-r from-emerald-500 via-amber-400 to-emerald-400 animate-splash-progress" />
+          <div className="flex items-center justify-between text-xs mb-1.5">
+            <span className="text-slate-400 font-medium">
+              {progress >= 100 ? 'Ready' : 'Initializing workspace...'}
+            </span>
+            <span className="font-mono-code tabular-nums font-bold text-emerald-400">
+              {progress}%
+            </span>
+          </div>
+          <div className="h-2 w-full rounded-full bg-slate-800/90 overflow-hidden border border-slate-700/60">
+            <div
+              className="h-full rounded-full bg-gradient-to-r from-emerald-500 via-amber-400 to-emerald-400 transition-[width] duration-75 ease-out"
+              style={{ width: `${progress}%` }}
+            />
           </div>
           <p className="mt-2.5 text-[11px] font-medium text-slate-400 tracking-wide">
-            Opening Smart POS &amp; Inventory Register... (Click to skip)
+            {progress >= 100
+              ? '100% loaded · Opening portal'
+              : 'Please wait until loading reaches 100%'}
           </p>
         </div>
       </div>

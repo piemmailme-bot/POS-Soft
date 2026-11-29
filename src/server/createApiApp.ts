@@ -20,6 +20,8 @@ import {
   createCashier,
   updateCashier,
   deleteCashier,
+  unlockCashierAccount,
+  isCashierLockableAccount,
   getAdminSettings,
   updateAdminSettings,
   getAllCategories,
@@ -362,6 +364,23 @@ export function createApiApp(options: CreateApiAppOptions = {}): express.Express
       const allCashiers = await getAllCashiers();
       const matched = allCashiers.find((c) => c.id === session.id);
 
+      if (matched && matched.isActive === false) {
+        return res.status(401).json({
+          valid: false,
+          forceLogout: true,
+          error: 'This account has been deactivated by the Administrator.',
+        });
+      }
+
+      if (matched && isCashierLockableAccount(matched) && matched.isLocked) {
+        return res.status(401).json({
+          valid: false,
+          forceLogout: true,
+          error:
+            'Account locked after 3 wrong password attempts. Only System Administrator can unlock this account.',
+        });
+      }
+
       const safeUser = sanitizeCashierForClient({
         id: matched?.id || session.id,
         loginId: matched?.loginId || session.loginId,
@@ -373,6 +392,9 @@ export function createApiApp(options: CreateApiAppOptions = {}): express.Express
         email: session.email,
         isDeveloper: false,
         isActive: matched ? matched.isActive !== false : true,
+        failedLoginAttempts: matched?.failedLoginAttempts || 0,
+        isLocked: Boolean(matched?.isLocked),
+        lockedAt: matched?.lockedAt,
         lastLogin: matched?.lastLogin,
       });
 
@@ -401,6 +423,7 @@ export function createApiApp(options: CreateApiAppOptions = {}): express.Express
       res.status(result.statusCode).json({
         success: result.success,
         message: result.message,
+        accountLocked: result.accountLocked,
         updatedCashier: result.updatedCashier,
       });
     } catch (error: any) {
@@ -997,6 +1020,20 @@ export function createApiApp(options: CreateApiAppOptions = {}): express.Express
     } catch (error) {
       console.error('Error updating cashier:', error);
       res.status(500).json({ error: 'Failed to update cashier' });
+    }
+  });
+
+  app.post('/api/cashiers/:id/unlock', requireAdminOrDeveloper, async (req, res) => {
+    try {
+      const session = (req as any).authSession;
+      const unlockedBy = session
+        ? `${session.name} (${session.staffCode || session.loginId})`
+        : 'System Admin';
+      const result = await unlockCashierAccount(req.params.id, unlockedBy);
+      res.status(result.statusCode).json(result);
+    } catch (error: any) {
+      console.error('Error unlocking cashier:', error);
+      res.status(500).json({ success: false, message: 'Failed to unlock cashier account' });
     }
   });
 

@@ -221,6 +221,12 @@ export interface SocietyProfile {
   cashierName: string;
 }
 
+export interface CashierLockRecord {
+  failedAttempts: number;
+  isLocked: boolean;
+  lockedAt?: string;
+}
+
 export interface CashierUser {
   id: string;
   loginId: string;
@@ -232,6 +238,9 @@ export interface CashierUser {
   email?: string;
   isDeveloper?: boolean;
   isActive?: boolean;
+  failedLoginAttempts?: number;
+  isLocked?: boolean;
+  lockedAt?: string;
   createdAt?: string;
   lastLogin?: string;
 }
