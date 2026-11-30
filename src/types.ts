@@ -348,7 +348,8 @@ export type AccountVoucherType =
   | 'CONTRA_BANK_TO_CASH'
   | 'SUPPLIER_PAYMENT'
   | 'SUPPLIER_COMMISSION'
-  | 'MEMBER_RECEIPT';
+  | 'MEMBER_RECEIPT'
+  | 'DRAWER_TOPUP';
 
 export interface AccountLedgerVoucher {
   id: string;
@@ -480,6 +481,7 @@ export interface DailyDrawerClosing {
   creditSales?: number;
   cashInflows?: number;
   cashInflowsTotal?: number;
+  extraCashAdded?: number;
   cashOutflows?: number;
   cashOutflowsTotal?: number;
   expectedCash?: number;

@@ -238,6 +238,19 @@ function getPurchaseTotal(tx: PurchaseTransaction): number {
   return r2(txBase + txGst);
 }
 
+export function isSupplierCommissionVoucher(v: AccountLedgerVoucher): boolean {
+  if (!v) return false;
+  if (v.voucherType === 'SUPPLIER_COMMISSION') return true;
+  const vNo = String(v.voucherNo || '').trim().toUpperCase();
+  const head = String(v.ledgerHead || '').trim();
+  const narr = String(v.narration || '').trim();
+  return (
+    vNo.startsWith('COM-') ||
+    /company commission received\s*\((supplier ledger|added to advance)\)/i.test(head) ||
+    /commission\s+(added to advance|adjusted in .*ledger)/i.test(narr)
+  );
+}
+
 /**
  * Computes complete financial metrics and chronological purchase/payment ledger
  * for a single supplier.
@@ -260,7 +273,7 @@ export function computeSupplierLedger(
 
   const payments = accountVouchers.filter(
     (v) =>
-      (v.voucherType === 'SUPPLIER_PAYMENT' || v.voucherType === 'SUPPLIER_COMMISSION') &&
+      (v.voucherType === 'SUPPLIER_PAYMENT' || isSupplierCommissionVoucher(v)) &&
       matchesSupplierIdOrName(supplier, v.partyId, v.payeeOrPayer)
   );
 
@@ -353,7 +366,7 @@ export function computeSupplierLedger(
   for (const v of payments) {
     const amt = r2(Number(v.amount || 0));
     if (amt <= 0) continue;
-    const isCommission = v.voucherType === 'SUPPLIER_COMMISSION';
+    const isCommission = isSupplierCommissionVoucher(v);
     if (isCommission) {
       voucherCommissions = r2(voucherCommissions + amt);
       totalCommission = r2(totalCommission + amt);
@@ -368,9 +381,9 @@ export function computeSupplierLedger(
       particulars:
         v.narration ||
         v.ledgerHead ||
-        (isCommission ? 'Supplier Commission Adjusted' : 'Supplier Payment / Advance'),
+        (isCommission ? 'Commission Added as Advance' : 'Supplier Payment / Advance'),
       paymentMode: isCommission
-        ? 'Commission'
+        ? 'Commission → Advance'
         : v.paymentMode === 'CASH'
         ? 'Cash'
         : 'Bank / UPI',

@@ -40,7 +40,10 @@ import {
 } from '../types';
 import { exportBalanceSheetToCsv, BalanceSheetDayRow } from '../utils/csvExporter';
 import { getIstDateStr, getIstDateOffsetStr, getIstMonthRange } from '../utils/dateUtils';
+import { isSupplierCommissionVoucher } from '../utils/supplierLedger';
+import { isDrawerTopUpVoucher } from '../utils/cashDrawer';
 import { FixedAssetRegisterManager } from './FixedAssetRegisterManager';
+import { CashDrawerBalanceBanner, useCashDrawerGuard } from './CashDrawerGuardContext';
 
 interface BalanceSheetManagerProps {
   products: Product[];
@@ -140,6 +143,7 @@ export const BalanceSheetManager: React.FC<BalanceSheetManagerProps> = ({
   const onAddParty = propOnAddParty || (onSavePartyAccount ? (p: Omit<PartyAccount, 'id'>) => onSavePartyAccount({ ...p, id: `PARTY-${Date.now()}` }) : undefined);
   const onDeleteParty = propOnDeleteParty || onDeletePartyAccount;
   const onAddFixedAsset = propOnAddFixedAsset || (onSaveFixedAsset ? (a: Omit<FixedAsset, 'id'>) => onSaveFixedAsset({ ...a, id: `FA-${Date.now()}` }) : undefined);
+  const { confirmCashPayment } = useCashDrawerGuard();
 
   const todayStr = getIstDateStr();
   const [isRefreshing, setIsRefreshing] = useState(false);
@@ -336,6 +340,7 @@ export const BalanceSheetManager: React.FC<BalanceSheetManagerProps> = ({
     if (type === 'SUPPLIER_PAYMENT') return 'SUP';
     if (type === 'SUPPLIER_COMMISSION') return 'COM';
     if (type === 'MEMBER_RECEIPT') return 'MEM';
+    if (type === 'DRAWER_TOPUP') return 'DRW';
     return 'EXP';
   };
 
@@ -346,6 +351,7 @@ export const BalanceSheetManager: React.FC<BalanceSheetManagerProps> = ({
     if (type === 'SUPPLIER_PAYMENT') return 'Sundry Creditors (Supplier Payment)';
     if (type === 'SUPPLIER_COMMISSION') return 'Company Commission Received (Supplier Ledger)';
     if (type === 'MEMBER_RECEIPT') return 'Sundry Debtors (Member Credit Receipt)';
+    if (type === 'DRAWER_TOPUP') return 'Extra Cash Added to Drawer';
     return EXPENSE_LEDGER_PRESETS[0];
   };
 
@@ -410,6 +416,26 @@ export const BalanceSheetManager: React.FC<BalanceSheetManagerProps> = ({
 
     const matchedParty = partyAccounts.find((p) => p.id === selectedPartyId);
     const finalPayee = matchedParty ? matchedParty.name : payeeOrPayer.trim();
+    const effectiveMode =
+      voucherType === 'CONTRA_CASH_TO_BANK'
+        ? 'CASH'
+        : voucherType === 'CONTRA_BANK_TO_CASH'
+        ? 'BANK_UPI'
+        : voucherPayMode;
+    const isCashOutflow =
+      voucherType === 'CONTRA_CASH_TO_BANK' ||
+      ((voucherType === 'EXPENSE' || voucherType === 'SUPPLIER_PAYMENT') &&
+        effectiveMode === 'CASH');
+
+    if (isCashOutflow) {
+      const okDrawer = await confirmCashPayment({
+        amount: amt,
+        date: voucherDate || todayStr,
+        purpose: `${resolvedLedgerHead}${finalPayee ? ` — ${finalPayee}` : ''}`,
+        payee: finalPayee || resolvedLedgerHead,
+      });
+      if (!okDrawer) return;
+    }
 
     setIsSavingVoucher(true);
     try {
@@ -477,6 +503,16 @@ export const BalanceSheetManager: React.FC<BalanceSheetManagerProps> = ({
     const totalGst = r2(cgst + sgst);
     const totalAmt = r2(baseAmt + totalGst);
     const datePart = (periodMode === 'DAY' ? selectedDay : todayStr) || todayStr;
+
+    if (retType === 'CREDIT_NOTE' && retSettle === 'CASH' && totalAmt > 0) {
+      const okDrawer = await confirmCashPayment({
+        amount: totalAmt,
+        date: datePart,
+        purpose: `Sales Return Cash Refund (${prod.name} × ${qty})`,
+        payee: 'Customer Cash Refund',
+      });
+      if (!okDrawer) return;
+    }
 
     await onAddReturnNote({
       noteNo: `${retType === 'CREDIT_NOTE' ? 'CN' : 'DN'}-${datePart.replace(/-/g, '')}-${String(Date.now()).slice(-4)}`,
@@ -795,7 +831,7 @@ export const BalanceSheetManager: React.FC<BalanceSheetManagerProps> = ({
       vouchersSrc.forEach((v) => {
         const amt = r2(Number(v.amount || 0));
         if (amt <= 0) return;
-        if (v.voucherType === 'SUPPLIER_PAYMENT' || v.voucherType === 'SUPPLIER_COMMISSION') {
+        if (v.voucherType === 'SUPPLIER_PAYMENT' || isSupplierCommissionVoucher(v)) {
           const matchedId =
             (v.partyId && supplierIdSet.has(v.partyId) ? v.partyId : undefined) ||
             (v.payeeOrPayer ? supplierNameMap.get(v.payeeOrPayer.trim().toLowerCase()) : undefined);
@@ -1099,6 +1135,7 @@ export const BalanceSheetManager: React.FC<BalanceSheetManagerProps> = ({
     let supplierCommissionLedger = 0;
     let memberReceivedCash = 0;
     let memberReceivedBank = 0;
+    let drawerCashTopUp = 0;
     let expenseCount = 0;
     let otherIncomeCount = 0;
 
@@ -1109,7 +1146,20 @@ export const BalanceSheetManager: React.FC<BalanceSheetManagerProps> = ({
         v.ledgerHead ||
         (v.voucherType === 'OTHER_INCOME' ? 'Miscellaneous Income' : 'Miscellaneous Expense');
 
-      if (v.voucherType === 'OTHER_INCOME') {
+      if (isDrawerTopUpVoucher(v)) {
+        // Double-entry: Dr Cash in Hand (Asset), Cr Extra Cash Added to Drawer (Capital / Float Top-Up)
+        // Does NOT inflate P&L operating profit
+        drawerCashTopUp = r2(drawerCashTopUp + amt);
+      } else if (isSupplierCommissionVoucher(v)) {
+        // Double-entry: Dr Supplier Advance / Creditors, Cr Commission Added as Advance (P&L Income)
+        const commHead = /company commission received\s*\(supplier ledger\)/i.test(head)
+          ? 'Company Commission Received (Added to Advance)'
+          : head;
+        otherIncomeCount += 1;
+        totalOtherIncome = r2(totalOtherIncome + amt);
+        supplierCommissionLedger = r2(supplierCommissionLedger + amt);
+        incomeByHeadMap.set(commHead, r2((incomeByHeadMap.get(commHead) || 0) + amt));
+      } else if (v.voucherType === 'OTHER_INCOME') {
         otherIncomeCount += 1;
         totalOtherIncome = r2(totalOtherIncome + amt);
         incomeByHeadMap.set(head, r2((incomeByHeadMap.get(head) || 0) + amt));
@@ -1122,12 +1172,6 @@ export const BalanceSheetManager: React.FC<BalanceSheetManagerProps> = ({
       } else if (v.voucherType === 'SUPPLIER_PAYMENT') {
         if (v.paymentMode === 'BANK_UPI') supplierPaidBank = r2(supplierPaidBank + amt);
         else supplierPaidCash = r2(supplierPaidCash + amt);
-      } else if (v.voucherType === 'SUPPLIER_COMMISSION') {
-        // Double-entry: Dr Supplier Ledger (reduces Creditors / increases Supplier Advances), Cr Commission Income (P&L)
-        otherIncomeCount += 1;
-        totalOtherIncome = r2(totalOtherIncome + amt);
-        supplierCommissionLedger = r2(supplierCommissionLedger + amt);
-        incomeByHeadMap.set(head, r2((incomeByHeadMap.get(head) || 0) + amt));
       } else if (v.voucherType === 'MEMBER_RECEIPT') {
         if (v.paymentMode === 'BANK_UPI') memberReceivedBank = r2(memberReceivedBank + amt);
         else memberReceivedCash = r2(memberReceivedCash + amt);
@@ -1255,6 +1299,7 @@ export const BalanceSheetManager: React.FC<BalanceSheetManagerProps> = ({
       openingCashFloat +
         cashSales +
         otherIncomeCash +
+        drawerCashTopUp +
         memberReceivedCash +
         contraBankToCash +
         purchaseReturnCash
@@ -1353,7 +1398,7 @@ export const BalanceSheetManager: React.FC<BalanceSheetManagerProps> = ({
         openingSgstItc -
         openingCreditors
     );
-    const closingCapitalFund = r2(openingCapitalFund + netProfit);
+    const closingCapitalFund = r2(openingCapitalFund + drawerCashTopUp + netProfit);
 
     const totalCurrentLiabilities = r2(
       sundryCreditors + memberAdvancesLiability + netCgstPayable + netSgstPayable
@@ -1375,7 +1420,7 @@ export const BalanceSheetManager: React.FC<BalanceSheetManagerProps> = ({
     // 10. STATEMENT 5: TRIAL BALANCE (Total Dr = Total Cr before closing Stock adjustment)
     // In a standard Trial Balance:
     // Debit Balances: Opening Stock, Net Purchases, Operating Expenses, Govt Fees, Depreciation, Fixed Assets (Net), Sundry Debtors, Supplier Advances, Cash in Hand, Bank Balance, ITC Receivable
-    // Credit Balances: Opening Capital Fund, Net Sales, Round-Off Income (if >0), Other Income, Sundry Creditors, Member Advances, Net GST Payable
+    // Credit Balances: Opening Capital Fund, Extra Cash Added to Drawer, Net Sales, Round-Off Income (if >0), Other Income, Sundry Creditors, Member Advances, Net GST Payable
     const trialBalanceRows: { head: string; category: string; debit: number; credit: number }[] = [
       {
         head: 'Society Capital & Reserves Fund (Opening)',
@@ -1383,6 +1428,16 @@ export const BalanceSheetManager: React.FC<BalanceSheetManagerProps> = ({
         debit: openingCapitalFund < 0 ? r2(Math.abs(openingCapitalFund)) : 0,
         credit: openingCapitalFund >= 0 ? openingCapitalFund : 0,
       },
+      ...(drawerCashTopUp > 0
+        ? [
+            {
+              head: 'Extra Cash Added to Drawer (Cash Float Top-Up)',
+              category: 'Capital & Reserves',
+              debit: 0,
+              credit: drawerCashTopUp,
+            },
+          ]
+        : []),
       {
         head: 'Opening Stock-in-Trade (Excl. GST)',
         category: 'Trading A/c',
@@ -1555,6 +1610,7 @@ export const BalanceSheetManager: React.FC<BalanceSheetManagerProps> = ({
       supplierCommissionLedger,
       memberReceivedCash,
       memberReceivedBank,
+      drawerCashTopUp,
       salesReturnCash,
       salesReturnBank,
       purchaseReturnCash,
@@ -1647,7 +1703,17 @@ export const BalanceSheetManager: React.FC<BalanceSheetManagerProps> = ({
       const amt = r2(Number(v.amount || 0));
       if (amt <= 0) return;
       const party = v.payeeOrPayer ? ` · ${v.payeeOrPayer}` : '';
-      if (v.voucherType === 'OTHER_INCOME' || v.voucherType === 'MEMBER_RECEIPT') {
+      if (isDrawerTopUpVoucher(v)) {
+        entries.push({
+          id: `vch-${v.id}`,
+          date: v.voucherDate,
+          particulars: `To Extra Cash Added to Drawer${party}`,
+          ref: v.voucherNo,
+          type: 'RECEIPT',
+          cashAmt: amt,
+          bankAmt: 0,
+        });
+      } else if (v.voucherType === 'OTHER_INCOME' || v.voucherType === 'MEMBER_RECEIPT') {
         entries.push({
           id: `vch-${v.id}`,
           date: v.voucherDate,
@@ -1695,8 +1761,8 @@ export const BalanceSheetManager: React.FC<BalanceSheetManagerProps> = ({
           cashAmt: amt,
           bankAmt: 0,
         });
-      } else if (v.voucherType === 'SUPPLIER_COMMISSION') {
-        // Non-cash ledger commission adjustment (Dr Supplier A/c, Cr Commission Income) — does not move Cash/Bank
+      } else if (isSupplierCommissionVoucher(v)) {
+        // Non-cash commission added as advance (Dr Supplier Advance, Cr Commission Income) — does not move Cash/Bank
         return;
       } else {
         entries.push({
@@ -2768,7 +2834,9 @@ export const BalanceSheetManager: React.FC<BalanceSheetManagerProps> = ({
                       <div>
                         <div className="font-semibold text-slate-900">By {inc.ledgerHead}</div>
                         <div className="text-xs text-slate-500">
-                          Other Income Ledger (Non-inventory)
+                          {/added to advance|supplier ledger/i.test(inc.ledgerHead)
+                            ? 'Commission Added as Advance (Supplier Ledger Credit)'
+                            : 'Other Income Ledger (Non-inventory)'}
                         </div>
                       </div>
                       <div className="font-mono-code tabular-nums font-bold text-emerald-700 shrink-0">
@@ -2914,6 +2982,22 @@ export const BalanceSheetManager: React.FC<BalanceSheetManagerProps> = ({
                         ₹{fmt(accounts.otherIncomeBank)}
                       </td>
                     </tr>
+                    {accounts.drawerCashTopUp > 0 && (
+                      <tr className="bg-amber-50/40">
+                        <td className="px-4 py-3 font-sans">
+                          <div className="font-semibold text-amber-950">To Extra Cash Added to Drawer</div>
+                          <div className="text-[11px] text-amber-700">
+                            Cash float top-up confirmed during cash payouts
+                          </div>
+                        </td>
+                        <td className="px-3 py-3 text-right font-bold text-amber-800">
+                          ₹{fmt(accounts.drawerCashTopUp)}
+                        </td>
+                        <td className="px-4 py-3 text-right font-bold text-slate-400">
+                          ₹0.00
+                        </td>
+                      </tr>
+                    )}
                     {(accounts.memberReceivedCash > 0 || accounts.memberReceivedBank > 0) && (
                       <tr>
                         <td className="px-4 py-3 font-sans">
@@ -3252,6 +3336,22 @@ export const BalanceSheetManager: React.FC<BalanceSheetManagerProps> = ({
                     </div>
                   </div>
 
+                  {accounts.drawerCashTopUp > 0 && (
+                    <div className="px-6 py-3 flex items-center justify-between gap-4 bg-amber-50/40">
+                      <div>
+                        <div className="font-semibold text-amber-950">
+                          Add: Extra Cash Added to Drawer (Float Top-Up)
+                        </div>
+                        <div className="text-xs text-amber-700">
+                          Additional cash introduced into counter drawer during cash payments
+                        </div>
+                      </div>
+                      <div className="font-mono-code tabular-nums font-bold text-amber-800 shrink-0">
+                        +₹{fmt(accounts.drawerCashTopUp)}
+                      </div>
+                    </div>
+                  )}
+
                   <div className="px-6 py-3 flex items-center justify-between gap-4 bg-emerald-50/30">
                     <div>
                       <div className="font-semibold text-slate-900">
@@ -3438,7 +3538,7 @@ export const BalanceSheetManager: React.FC<BalanceSheetManagerProps> = ({
                               ? `Bank Adv Fill ₹${accounts.supplierPaidBank.toFixed(2)}`
                               : '',
                             accounts.supplierCommissionLedger > 0
-                              ? `Commission ₹${accounts.supplierCommissionLedger.toFixed(2)}`
+                              ? `Commission Added to Adv ₹${accounts.supplierCommissionLedger.toFixed(2)}`
                               : '',
                           ]
                             .filter(Boolean)
@@ -3720,7 +3820,11 @@ export const BalanceSheetManager: React.FC<BalanceSheetManagerProps> = ({
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100">
-                  {filteredVouchers.map((v) => (
+                  {filteredVouchers.map((v) => {
+                    const isComm = isSupplierCommissionVoucher(v);
+                    const isTopUp = isDrawerTopUpVoucher(v);
+                    const isCreditType = v.voucherType === 'OTHER_INCOME' || isComm || isTopUp;
+                    return (
                     <tr key={v.id} className="hover:bg-slate-50/70">
                       <td className="px-4 py-2.5 font-mono-code text-slate-600 whitespace-nowrap">
                         {v.voucherDate}
@@ -3731,41 +3835,51 @@ export const BalanceSheetManager: React.FC<BalanceSheetManagerProps> = ({
                       <td className="px-4 py-2.5">
                         <span
                           className={`px-2 py-0.5 rounded text-[10px] font-bold ${
-                            v.voucherType === 'OTHER_INCOME' || v.voucherType === 'SUPPLIER_COMMISSION'
+                            isTopUp
+                              ? 'bg-amber-100 text-amber-900'
+                              : isCreditType
                               ? 'bg-emerald-100 text-emerald-800'
                               : v.voucherType === 'SUPPLIER_PAYMENT'
                               ? 'bg-amber-100 text-amber-800'
                               : 'bg-rose-100 text-rose-800'
                           }`}
                         >
-                          {v.voucherType === 'OTHER_INCOME'
+                          {isTopUp
+                            ? 'Extra Cash Added'
+                            : v.voucherType === 'OTHER_INCOME'
                             ? 'Other Income (Cr.)'
-                            : v.voucherType === 'SUPPLIER_COMMISSION'
-                            ? 'Commission (Cr.)'
+                            : isComm
+                            ? 'Commission → Advance'
                             : v.voucherType === 'SUPPLIER_PAYMENT'
                             ? 'Supplier Payment'
                             : 'Expense (Dr.)'}
                         </span>
                       </td>
-                      <td className="px-4 py-2.5 font-bold text-slate-900">{v.ledgerHead}</td>
+                      <td className="px-4 py-2.5 font-bold text-slate-900">
+                        {isComm && /company commission received\s*\(supplier ledger\)/i.test(v.ledgerHead)
+                          ? 'Company Commission Received (Added to Advance)'
+                          : v.ledgerHead}
+                      </td>
                       <td className="px-4 py-2.5 text-slate-700">{v.payeeOrPayer || '—'}</td>
                       <td className="px-4 py-2.5 font-semibold text-slate-700">
-                        {v.voucherType === 'SUPPLIER_COMMISSION'
-                          ? 'Supplier Ledger'
+                        {isComm
+                          ? 'Supplier Advance'
+                          : isTopUp
+                          ? 'Cash Drawer (Top-Up)'
                           : v.paymentMode === 'BANK_UPI'
                           ? 'Bank / UPI'
                           : 'Cash Drawer'}
                       </td>
                       <td
                         className={`px-4 py-2.5 text-right font-mono-code font-extrabold ${
-                          v.voucherType === 'OTHER_INCOME' || v.voucherType === 'SUPPLIER_COMMISSION'
+                          isTopUp
+                            ? 'text-amber-700'
+                            : isCreditType
                             ? 'text-emerald-700'
                             : 'text-rose-700'
                         }`}
                       >
-                        {v.voucherType === 'OTHER_INCOME' || v.voucherType === 'SUPPLIER_COMMISSION'
-                          ? '+'
-                          : '-'}
+                        {isCreditType ? '+' : '-'}
                         ₹{fmt(v.amount)}
                       </td>
                       <td className="px-4 py-2.5 text-slate-600">
@@ -3807,7 +3921,8 @@ export const BalanceSheetManager: React.FC<BalanceSheetManagerProps> = ({
                         </td>
                       )}
                     </tr>
-                  ))}
+                    );
+                  })}
                 </tbody>
               </table>
             </div>
@@ -4219,6 +4334,26 @@ export const BalanceSheetManager: React.FC<BalanceSheetManagerProps> = ({
                   + Issue {retType === 'CREDIT_NOTE' ? 'Credit Note' : 'Debit Note'}
                 </button>
               </div>
+              {retType === 'CREDIT_NOTE' && retSettle === 'CASH' && (() => {
+                const prod = productMap.get(Number(retProductId)) || products[0];
+                const qty = Math.max(0, Number(retQty || 0));
+                const gstPct = Number(prod?.gstPercent || 0);
+                const unitBase = prod
+                  ? Number(
+                      prod.sellingPriceWD ||
+                        (gstPct > 0 ? prod.sellingPrice / (1 + gstPct / 100) : prod.sellingPrice)
+                    )
+                  : 0;
+                const estTotal = r2(unitBase * qty * (1 + gstPct / 100));
+                return (
+                  <CashDrawerBalanceBanner
+                    amount={estTotal}
+                    date={(periodMode === 'DAY' ? selectedDay : todayStr) || todayStr}
+                    compact
+                    className="col-span-full"
+                  />
+                );
+              })()}
             </form>
           )}
 
@@ -4782,6 +4917,15 @@ export const BalanceSheetManager: React.FC<BalanceSheetManagerProps> = ({
                   </div>
                 )}
               </div>
+
+              {(voucherType === 'CONTRA_CASH_TO_BANK' ||
+                ((voucherType === 'EXPENSE' || voucherType === 'SUPPLIER_PAYMENT') &&
+                  voucherPayMode === 'CASH')) && (
+                <CashDrawerBalanceBanner
+                  amount={Math.max(0, Number(voucherAmount || 0))}
+                  date={voucherDate || todayStr}
+                />
+              )}
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>

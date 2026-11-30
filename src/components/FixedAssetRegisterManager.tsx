@@ -26,6 +26,7 @@ import {
 } from 'lucide-react';
 import { FixedAsset, SocietyProfile } from '../types';
 import { getIstDateStr } from '../utils/dateUtils';
+import { CashDrawerBalanceBanner, useCashDrawerGuard } from './CashDrawerGuardContext';
 
 export const SUPABASE_FIXED_ASSETS_TABLE_SQL = `-- Database PostgreSQL Table Schema for Fixed Asset Register
 CREATE TABLE IF NOT EXISTS public.fixed_assets (
@@ -85,6 +86,7 @@ export const FixedAssetRegisterManager: React.FC<FixedAssetRegisterManagerProps>
   onRefreshData,
   embedded = false,
 }) => {
+  const { confirmCashPayment } = useCashDrawerGuard();
   const todayStr = useMemo(() => getIstDateStr(), []);
 
   // Suggest next sequential asset code e.g. FA-2026-0001
@@ -264,6 +266,16 @@ export const FixedAssetRegisterManager: React.FC<FixedAssetRegisterManagerProps>
       status,
       notes: notes.trim(),
     };
+
+    if (!editingId && fundingSource === 'CASH' && gross > 0) {
+      const okDrawer = await confirmCashPayment({
+        amount: gross,
+        date: purchaseDate || todayStr,
+        purpose: `Fixed Asset purchase (${cleanName})`,
+        payee: supplierName.trim() || 'Fixed Asset Supplier',
+      });
+      if (!okDrawer) return;
+    }
 
     setIsSaving(true);
     setFeedback(null);
@@ -854,6 +866,13 @@ export const FixedAssetRegisterManager: React.FC<FixedAssetRegisterManagerProps>
                 </select>
               </div>
             </div>
+
+            {!editingId && fundingSource === 'CASH' && (
+              <CashDrawerBalanceBanner
+                amount={Math.max(0, Number(costValue || 0))}
+                date={purchaseDate || todayStr}
+              />
+            )}
 
             {/* Row 3: Bill No, Supplier, Location, Serial No, Status & Remarks */}
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-12 gap-3.5">

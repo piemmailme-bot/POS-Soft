@@ -34,6 +34,7 @@ import {
 } from '../utils/productImages';
 import { computeSupplierLedger } from '../utils/supplierLedger';
 import { SupplierFormModal, SupplierSaveResult } from './SupplierFormModal';
+import { CashDrawerBalanceBanner, useCashDrawerGuard } from './CashDrawerGuardContext';
 
 export interface NewProductPurchaseMeta {
   supplierId?: string;
@@ -113,6 +114,7 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
   onRenameCategory,
 }) => {
   const isEditing = !!productToEdit;
+  const { confirmCashPayment } = useCashDrawerGuard();
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const dropdownRef = useRef<HTMLDivElement | null>(null);
   const categoryDropdownRef = useRef<HTMLDivElement | null>(null);
@@ -632,14 +634,27 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
     onClose();
   };
 
-  // Form submission — asks for explicit reconfirmation if Sundry Creditor (On Credit) is selected
-  const handleSubmit = (e: React.FormEvent) => {
+  // Form submission — asks for explicit reconfirmation if Sundry Creditor (On Credit) is selected,
+  // or Cash Drawer Top-Up confirmation if Cash payment exceeds Cash Available in Drawer
+  const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!isFormComplete) return;
 
     if (!isEditing && paymentStatus === 'CREDIT') {
       setShowCreditConfirm(true);
       return;
+    }
+
+    if (!isEditing && paymentStatus === 'CASH' && netPayableAmount > 0) {
+      const resolvedSup = supplierId && supplierId !== '__NA__'
+        ? suppliers.find((s) => s.id === supplierId)
+        : undefined;
+      const ok = await confirmCashPayment({
+        amount: netPayableAmount,
+        purpose: `Cash purchase of ${name.trim() || 'product'}`,
+        payee: resolvedSup?.name || 'Supplier Cash Purchase',
+      });
+      if (!ok) return;
     }
 
     executeFinalSave();
@@ -1749,6 +1764,10 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
                   <option value="ADVANCE">Payment from Advance (Adjust Supplier Advance)</option>
                   <option value="CREDIT">On Credit (Sundry Creditors — Pay Later)</option>
                 </select>
+
+                {paymentStatus === 'CASH' && (
+                  <CashDrawerBalanceBanner amount={netPayableAmount} className="mt-1.5" />
+                )}
 
                 {paymentStatus === 'ADVANCE' && (
                   <div className="mt-1.5 px-2.5 py-1.5 rounded-lg bg-white/90 border border-teal-200 text-[11px] flex flex-wrap items-center justify-between gap-2">

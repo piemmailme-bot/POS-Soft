@@ -55,6 +55,7 @@ import { SupplierMasterManager } from './components/SupplierMasterManager';
 import { SupplierSaveResult } from './components/SupplierFormModal';
 import { DayCashierSummary } from './components/DayCashierSummary';
 import { CashDrawerSummary } from './components/CashDrawerSummary';
+import { CashDrawerGuardProvider } from './components/CashDrawerGuardContext';
 import { QrScannerModal } from './components/QrScannerModal';
 import { PaymentModal } from './components/PaymentModal';
 import { ReceiptModal } from './components/ReceiptModal';
@@ -2608,6 +2609,15 @@ export default function App() {
   };
 
   return (
+    <CashDrawerGuardProvider
+      ledger={ledger}
+      accountVouchers={accountVouchers}
+      purchaseTransactions={purchaseTransactions}
+      gstPayments={gstPayments}
+      returnNotes={returnNotes}
+      fixedAssets={fixedAssets}
+      onAddAccountVoucher={handleAddAccountVoucher}
+    >
     <div className="min-h-screen bg-slate-100/70 text-slate-900 flex flex-col font-sans relative">
       {/* Entire Workspace & Active Windows Wrapper — completely disabled (inert + pointer-events-none) when Cloud Storage is Not Active or while Window is Loading (< 100%) */}
       <div
@@ -2760,6 +2770,7 @@ export default function App() {
               returnNotes={returnNotes}
               purchaseTransactions={purchaseTransactions}
               gstPayments={gstPayments}
+              fixedAssets={fixedAssets}
               drawerClosings={drawerClosings}
               adminSettings={adminSettings}
               currentCashierName={society.cashierName}
@@ -3203,5 +3214,6 @@ export default function App() {
         stage={windowLoader.stage}
       />
     </div>
+    </CashDrawerGuardProvider>
   );
 }

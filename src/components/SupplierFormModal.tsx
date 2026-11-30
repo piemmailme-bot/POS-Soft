@@ -28,6 +28,7 @@ import {
   SupplierLedgerSummary,
 } from '../utils/supplierLedger';
 import { getIstDateStr } from '../utils/dateUtils';
+import { CashDrawerBalanceBanner, useCashDrawerGuard } from './CashDrawerGuardContext';
 
 export interface SupplierSaveResult {
   success: boolean;
@@ -65,6 +66,7 @@ export const SupplierFormModal: React.FC<SupplierFormModalProps> = ({
   onSavedCallback,
 }) => {
   const isEditing = Boolean(supplierToEdit);
+  const { confirmCashPayment } = useCashDrawerGuard();
 
   const [supplierCode, setSupplierCode] = useState('');
   const [name, setName] = useState('');
@@ -301,6 +303,18 @@ export const SupplierFormModal: React.FC<SupplierFormModalProps> = ({
       createdAt: supplierToEdit?.createdAt || getIstDateStr(),
     };
 
+    if (isEditing && cashAddNum > 0 && onAddAccountVoucher) {
+      const okDrawer = await confirmCashPayment({
+        amount: cashAddNum,
+        date: getIstDateStr().slice(0, 10),
+        purpose: `Cash advance filling to supplier ${trimmedName}`,
+        payee: trimmedName,
+      });
+      if (!okDrawer) {
+        return;
+      }
+    }
+
     setIsSaving(true);
     try {
       const result = await onSaveSupplier(payload);
@@ -371,14 +385,14 @@ export const SupplierFormModal: React.FC<SupplierFormModalProps> = ({
             voucherNo: `COM-${dateStamp}-${suffix}M`,
             voucherDate: entryDate,
             voucherType: 'SUPPLIER_COMMISSION',
-            ledgerHead: 'Company Commission Received (Supplier Ledger)',
+            ledgerHead: 'Company Commission Received (Added to Advance)',
             amount: Number(commissionAddNum.toFixed(2)),
             paymentMode: 'BANK_UPI',
             partyId: savedParty.id,
             payeeOrPayer: savedParty.name,
             narration:
               noteText ||
-              `Supplier commission adjusted in ${savedParty.name} (${savedParty.supplierCode || savedParty.id}) ledger`,
+              `Commission added to advance for ${savedParty.name} (${savedParty.supplierCode || savedParty.id})`,
           });
           if (!okComm) {
             setErrorMsg('Supplier details updated, but failed to record Commission amount. Please check Database connection.');
@@ -714,7 +728,7 @@ export const SupplierFormModal: React.FC<SupplierFormModalProps> = ({
                     ? `Cash in Hand -${fmtRs(totalAdded)} · Advances to Suppliers / Creditors updated`
                     : editEntryType === 'BANK_ADVANCE'
                     ? `Bank / UPI -${fmtRs(totalAdded)} · Advances to Suppliers / Creditors updated`
-                    : `P&L Commission Income +${fmtRs(totalAdded)} · Advances to Suppliers / Creditors updated`;
+                    : `Commission Added to Advance +${fmtRs(totalAdded)} · P&L Commission Income +${fmtRs(totalAdded)}`;
 
                 return (
                   <div className="space-y-2">
@@ -779,7 +793,7 @@ export const SupplierFormModal: React.FC<SupplierFormModalProps> = ({
                           >
                             <option value="CASH_ADVANCE">Advance Filling — Cash</option>
                             <option value="BANK_ADVANCE">Advance Filling — Bank / UPI</option>
-                            <option value="COMMISSION">Commission Amount</option>
+                            <option value="COMMISSION">Commission Added to Advance</option>
                           </select>
                         </div>
 
@@ -817,6 +831,13 @@ export const SupplierFormModal: React.FC<SupplierFormModalProps> = ({
                           />
                         </div>
                       </div>
+
+                      {editEntryType === 'CASH_ADVANCE' && (
+                        <CashDrawerBalanceBanner
+                          amount={Math.max(0, Number(editEntryAmount || 0))}
+                          compact
+                        />
+                      )}
 
                       {totalAdded > 0 && (
                         <div className="px-2.5 py-1.5 rounded-md bg-emerald-50 border border-emerald-200 text-[10px] text-emerald-950 flex flex-wrap items-center justify-between gap-2">

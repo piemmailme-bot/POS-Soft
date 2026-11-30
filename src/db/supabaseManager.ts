@@ -3628,9 +3628,28 @@ function normalizeAccountVoucher(
     'SUPPLIER_PAYMENT',
     'SUPPLIER_COMMISSION',
     'MEMBER_RECEIPT',
+    'DRAWER_TOPUP',
   ];
-  const voucherType: AccountLedgerVoucher['voucherType'] =
-    raw.voucherType && allowedTypes.includes(raw.voucherType) ? raw.voucherType : 'EXPENSE';
+  const rawHeadStr = String(raw.ledgerHead || raw.category || '').trim();
+  const rawVoucherNoStr = String(raw.voucherNo || '').trim().toUpperCase();
+  const rawNarrStr = String(raw.narration || raw.particulars || '').trim();
+  const isSupplierCommissionMatch =
+    raw.voucherType === 'SUPPLIER_COMMISSION' ||
+    rawVoucherNoStr.startsWith('COM-') ||
+    /company commission received\s*\((supplier ledger|added to advance)\)/i.test(rawHeadStr) ||
+    /commission\s+(added to advance|adjusted in .*ledger)/i.test(rawNarrStr);
+  const isDrawerTopUpMatch =
+    raw.voucherType === 'DRAWER_TOPUP' ||
+    rawVoucherNoStr.startsWith('DRW-') ||
+    /extra cash added to drawer/i.test(rawHeadStr);
+
+  const voucherType: AccountLedgerVoucher['voucherType'] = isSupplierCommissionMatch
+    ? 'SUPPLIER_COMMISSION'
+    : isDrawerTopUpMatch
+    ? 'DRAWER_TOPUP'
+    : raw.voucherType && allowedTypes.includes(raw.voucherType)
+    ? raw.voucherType
+    : 'EXPENSE';
   const dateStr = String(raw.voucherDate || getIstDateStr(now)).slice(0, 10);
   const prefixMap: Record<AccountLedgerVoucher['voucherType'], string> = {
     EXPENSE: 'EXP',
@@ -3640,6 +3659,7 @@ function normalizeAccountVoucher(
     SUPPLIER_PAYMENT: 'PAY',
     SUPPLIER_COMMISSION: 'COM',
     MEMBER_RECEIPT: 'RCT',
+    DRAWER_TOPUP: 'DRW',
   };
   const defaultHeadMap: Record<AccountLedgerVoucher['voucherType'], string> = {
     EXPENSE: 'Staff Salary & Wages',
@@ -3647,11 +3667,17 @@ function normalizeAccountVoucher(
     CONTRA_CASH_TO_BANK: 'Cash Deposited to Bank A/c',
     CONTRA_BANK_TO_CASH: 'Cash Withdrawn from Bank A/c',
     SUPPLIER_PAYMENT: 'Supplier Payment (Sundry Creditors)',
-    SUPPLIER_COMMISSION: 'Company Commission Received (Supplier Ledger)',
+    SUPPLIER_COMMISSION: 'Company Commission Received (Added to Advance)',
     MEMBER_RECEIPT: 'Member Credit Recovery (Sundry Debtors)',
+    DRAWER_TOPUP: 'Extra Cash Added to Drawer',
   };
   const amount = Math.max(0, Number(raw.amount || 0));
-  const head = raw.ledgerHead || raw.category || defaultHeadMap[voucherType];
+  const rawHead = rawHeadStr || defaultHeadMap[voucherType];
+  const head =
+    voucherType === 'SUPPLIER_COMMISSION' &&
+    /company commission received\s*\(supplier ledger\)/i.test(rawHead)
+      ? 'Company Commission Received (Added to Advance)'
+      : rawHead;
   const payee = raw.payeeOrPayer ?? raw.partyName ?? '';
   const narr = raw.narration ?? raw.particulars ?? '';
 
@@ -3731,11 +3757,18 @@ export async function getAllAccountVouchers(): Promise<AccountLedgerVoucher[]> {
         .limit(1000);
 
       const existingIds = new Set<string>();
+      const repairedInTable: AccountLedgerVoucher[] = [];
       if (!tableErr && Array.isArray(tableRows)) {
         for (const row of tableRows) {
           const norm = normalizeAccountVoucher(row);
           mergedMap.set(norm.id, norm);
           existingIds.add(norm.id);
+          if (
+            row.voucherType !== norm.voucherType ||
+            String(row.category || row.ledgerHead || '').trim() !== norm.ledgerHead
+          ) {
+            repairedInTable.push(norm);
+          }
         }
       }
 
@@ -3762,10 +3795,11 @@ export async function getAllAccountVouchers(): Promise<AccountLedgerVoucher[]> {
         }
       }
 
-      if (!tableErr && missingFromTable.length > 0) {
+      const rowsToUpsert = [...repairedInTable, ...missingFromTable];
+      if (!tableErr && rowsToUpsert.length > 0) {
         await supabase
           .from('account_vouchers')
-          .upsert(missingFromTable.map(serializeAccountVoucherForSupabase))
+          .upsert(rowsToUpsert.map(serializeAccountVoucherForSupabase))
           .then(() => null, () => null);
       }
     } catch (e) {
@@ -3813,6 +3847,7 @@ export async function addAccountVoucher(
           SUPPLIER_PAYMENT: 'Supplier Payment',
           SUPPLIER_COMMISSION: 'Supplier Commission',
           MEMBER_RECEIPT: 'Member Receipt',
+          DRAWER_TOPUP: 'Extra Cash Added to Drawer',
         };
         const summary = `${voucher.voucherNo} | ${typeLabelMap[voucher.voucherType]}: ${voucher.ledgerHead} | ₹${voucher.amount.toFixed(2)} via ${voucher.paymentMode}${voucher.payeeOrPayer ? ` (${voucher.payeeOrPayer})` : ''}`;
         await addAuditLogEntry({
@@ -4879,6 +4914,7 @@ function normalizeDrawerClosing(
   const upiSales = Number(Number(raw.upiSalesTotal ?? raw.upiSales ?? 0).toFixed(2));
   const creditSales = Number(Number(raw.creditSales ?? 0).toFixed(2));
   const cashInflows = Number(Number(raw.cashInflowsTotal ?? raw.cashInflows ?? 0).toFixed(2));
+  const extraCashAdded = Number(Number(raw.extraCashAdded ?? 0).toFixed(2));
   const cashOutflows = Number(Number(raw.cashOutflowsTotal ?? raw.cashOutflows ?? 0).toFixed(2));
   const notes = raw.notes || raw.remarks ? String(raw.notes || raw.remarks).trim() : '';
 
@@ -4895,6 +4931,7 @@ function normalizeDrawerClosing(
     creditSales,
     cashInflows,
     cashInflowsTotal: cashInflows,
+    extraCashAdded,
     cashOutflows,
     cashOutflowsTotal: cashOutflows,
     expectedCash: expected,
@@ -4947,6 +4984,7 @@ function mergeDrawerClosingRichFields(
     upiSalesTotal: (base.upiSalesTotal ?? 0) || (rich.upiSalesTotal ?? 0),
     creditSales: (base.creditSales ?? 0) || (rich.creditSales ?? 0),
     cashInflowsTotal: (base.cashInflowsTotal ?? 0) || (rich.cashInflowsTotal ?? 0),
+    extraCashAdded: (base.extraCashAdded ?? 0) || (rich.extraCashAdded ?? 0),
     cashOutflowsTotal: (base.cashOutflowsTotal ?? 0) || (rich.cashOutflowsTotal ?? 0),
     notes: base.notes || rich.notes,
     denominations:

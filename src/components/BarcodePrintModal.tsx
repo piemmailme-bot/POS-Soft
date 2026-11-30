@@ -296,18 +296,20 @@ export const BarcodePrintModal: React.FC<BarcodePrintModalProps> = ({
   };
 
   const handlePrint = () => {
-    printElement('printable-barcode-sheet');
+    printElement('printable-barcode-sheet', labelFormat === 'thermal-roll' ? '58mm' : 'A4');
   };
+
+  const isFivePerRow = labelFormat === 'a4-24' || labelFormat === 'a4-30';
 
   // Format specifications
   const getGridColumnsClass = () => {
     switch (labelFormat) {
       case 'a4-24':
-        return 'grid-cols-1 sm:grid-cols-2 md:grid-cols-3';
+        return 'grid-cols-2 sm:grid-cols-3 md:grid-cols-5 print:grid-cols-5';
       case 'a4-30':
-        return 'grid-cols-1 sm:grid-cols-2 md:grid-cols-3';
+        return 'grid-cols-2 sm:grid-cols-3 md:grid-cols-5 print:grid-cols-5';
       case 'shelf-card':
-        return 'grid-cols-1 sm:grid-cols-2';
+        return 'grid-cols-1 sm:grid-cols-2 print:grid-cols-2';
       case 'thermal-roll':
         return 'grid-cols-1 max-w-sm mx-auto';
     }
@@ -316,9 +318,9 @@ export const BarcodePrintModal: React.FC<BarcodePrintModalProps> = ({
   const getLabelHeightStyle = () => {
     switch (labelFormat) {
       case 'a4-24':
-        return 'min-h-[148px]';
+        return 'min-h-[118px] print:min-h-[104px]';
       case 'a4-30':
-        return 'min-h-[128px]';
+        return 'min-h-[104px] print:min-h-[92px]';
       case 'shelf-card':
         return 'min-h-[175px]';
       case 'thermal-roll':
@@ -326,8 +328,8 @@ export const BarcodePrintModal: React.FC<BarcodePrintModalProps> = ({
     }
   };
 
-  // Sheet calculations (e.g. 24 labels per A4 page)
-  const labelsPerPage = labelFormat === 'a4-30' ? 30 : labelFormat === 'a4-24' ? 24 : labelFormat === 'shelf-card' ? 8 : 1;
+  // Sheet calculations (e.g. 5 per line: 40 labels per A4 page [5x8] or 50 compact [5x10])
+  const labelsPerPage = labelFormat === 'a4-30' ? 50 : labelFormat === 'a4-24' ? 40 : labelFormat === 'shelf-card' ? 8 : 1;
   const totalSheetsNeeded = Math.ceil((skipLeadingSlots + totalPrintableCount) / labelsPerPage) || 1;
 
   if (!isOpen) return null;
@@ -438,10 +440,10 @@ export const BarcodePrintModal: React.FC<BarcodePrintModalProps> = ({
               className="bg-transparent text-slate-200 font-bold focus:outline-none cursor-pointer"
             >
               <option value="a4-24" className="bg-slate-900 text-white">
-                A4 Sticker Sheet (24-up: 3x8)
+                A4 Sticker Sheet (5 per line · 40-up: 5x8)
               </option>
               <option value="a4-30" className="bg-slate-900 text-white">
-                A4 Compact Sheet (30-up: 3x10)
+                A4 Compact Sheet (5 per line · 50-up: 5x10)
               </option>
               <option value="shelf-card" className="bg-slate-900 text-white">
                 Shelf Edge Tag (75x50mm with QR)
@@ -490,9 +492,9 @@ export const BarcodePrintModal: React.FC<BarcodePrintModalProps> = ({
       </div>
 
       {/* Main Workspace Area */}
-      <div className="flex-1 overflow-y-auto bg-slate-900/40 p-3 sm:p-6 flex flex-col items-center">
+      <div className="flex-1 overflow-y-auto bg-slate-900/40 p-3 sm:p-5 flex flex-col items-center">
         {/* Visual Settings Drawer / Options Pill */}
-        <div className="print:hidden w-full max-w-6xl mb-4 bg-white/95 rounded-2xl p-4 shadow-sm border border-slate-200 text-xs">
+        <div className="print:hidden w-full max-w-[1440px] mb-4 bg-white/95 rounded-2xl p-4 shadow-sm border border-slate-200 text-xs">
           <div className="flex flex-wrap items-center justify-between gap-4">
             {/* Customization checkboxes */}
             <div className="flex items-center gap-3 sm:gap-5 flex-wrap">
@@ -578,7 +580,7 @@ export const BarcodePrintModal: React.FC<BarcodePrintModalProps> = ({
                       {skipLeadingSlots}
                     </span>
                     <button
-                      onClick={() => setSkipLeadingSlots((prev) => Math.min(23, prev + 1))}
+                      onClick={() => setSkipLeadingSlots((prev) => Math.min(Math.max(0, labelsPerPage - 1), prev + 1))}
                       className="px-1.5 py-0.5 text-slate-600 hover:bg-slate-100 font-bold"
                     >
                       +
@@ -593,7 +595,7 @@ export const BarcodePrintModal: React.FC<BarcodePrintModalProps> = ({
 
         {/* TAB 1: Visual Sheet Preview (Interactive click-to-skip) */}
         {activeTab === 'preview' && (
-          <div className="w-full max-w-6xl space-y-4">
+          <div className="w-full max-w-[1440px] space-y-4">
             {/* Helpful Instruction Tip */}
             <div className="print:hidden bg-emerald-950/40 border border-emerald-500/30 rounded-xl p-3 text-xs text-emerald-200 flex items-center justify-between gap-3">
               <div className="flex items-center gap-2">
@@ -610,26 +612,26 @@ export const BarcodePrintModal: React.FC<BarcodePrintModalProps> = ({
             {/* Printable Sheet Canvas Container */}
             <div
               id="printable-barcode-sheet"
-              className="bg-white p-4 sm:p-8 rounded-2xl shadow-xl border border-slate-300 min-h-[600px] w-full"
+              className="bg-white p-3 sm:p-5 print:p-1 rounded-2xl shadow-xl border border-slate-300 min-h-[600px] w-full"
             >
               {/* Sheet header when printed */}
-              <div className="hidden print:block text-center border-b border-black pb-2 mb-4">
+              <div className="hidden print:block text-center border-b border-black pb-1.5 mb-2">
                 <div className="text-xs font-bold uppercase tracking-wider">{society.name}</div>
                 <div className="text-[10px] text-gray-600">{society.address} · Product Barcode Labels</div>
               </div>
 
               {/* Grid of stickers */}
-              <div className={`grid gap-3 ${getGridColumnsClass()}`}>
+              <div className={`grid ${isFivePerRow ? 'gap-2 print:gap-1' : 'gap-3 print:gap-2'} ${getGridColumnsClass()}`}>
                 {/* Pre-skipped empty slots (if user has already peeled leading stickers on paper) */}
                 {Array.from({ length: skipLeadingSlots }).map((_, idx) => (
                   <div
                     key={`offset-${idx}`}
-                    className={`border border-dashed border-slate-300 rounded-xl p-3 flex flex-col items-center justify-center text-center text-slate-400 bg-slate-50/70 print:border-transparent print:bg-transparent ${getLabelHeightStyle()}`}
+                    className={`border border-dashed border-slate-300 ${isFivePerRow ? 'rounded-lg p-1.5' : 'rounded-xl p-3'} flex flex-col items-center justify-center text-center text-slate-400 bg-slate-50/70 print:border-transparent print:bg-transparent break-inside-avoid print:break-inside-avoid ${getLabelHeightStyle()}`}
                   >
-                    <span className="text-[10px] font-mono-code font-bold uppercase tracking-wider print:hidden">
-                      Blank Slot #{idx + 1}
+                    <span className="text-[9px] font-mono-code font-bold uppercase tracking-wider print:hidden">
+                      Blank #{idx + 1}
                     </span>
-                    <span className="text-[9px] text-slate-400 print:hidden">(Already peeled / used)</span>
+                    <span className="text-[8px] text-slate-400 print:hidden">(Already peeled)</span>
                   </div>
                 ))}
 
@@ -647,20 +649,22 @@ export const BarcodePrintModal: React.FC<BarcodePrintModalProps> = ({
                     return (
                       <div
                         key={key}
-                        className={`group relative border border-dashed border-rose-300 rounded-xl p-3 flex flex-col items-center justify-center text-center bg-rose-50/40 hover:bg-rose-50/70 transition-colors print:border-transparent print:bg-transparent ${getLabelHeightStyle()}`}
+                        className={`group relative border border-dashed border-rose-300 ${isFivePerRow ? 'rounded-lg p-1.5' : 'rounded-xl p-3'} flex flex-col items-center justify-center text-center bg-rose-50/40 hover:bg-rose-50/70 transition-colors print:border-transparent print:bg-transparent break-inside-avoid print:break-inside-avoid ${getLabelHeightStyle()}`}
                       >
-                        <div className="print:hidden flex flex-col items-center gap-1 text-rose-500">
-                          <Ban className="w-5 h-5 opacity-70" />
-                          <span className="text-xs font-bold">SKIPPED: {product.name}</span>
-                          <span className="text-[10px] text-slate-500">
-                            {product.barcode} (Copy #{copyIndex + 1})
+                        <div className="print:hidden flex flex-col items-center gap-0.5 text-rose-500">
+                          <Ban className={isFivePerRow ? 'w-3.5 h-3.5 opacity-70' : 'w-5 h-5 opacity-70'} />
+                          <span className={isFivePerRow ? 'text-[9.5px] font-bold leading-tight line-clamp-1' : 'text-xs font-bold'}>
+                            SKIPPED: {product.name}
+                          </span>
+                          <span className={isFivePerRow ? 'text-[8.5px] text-slate-500' : 'text-[10px] text-slate-500'}>
+                            {product.barcode} (#{copyIndex + 1})
                           </span>
                           <button
                             onClick={() => toggleSkipLabel(key)}
-                            className="mt-1 px-2.5 py-1 rounded bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-[10px] flex items-center gap-1 shadow-sm"
+                            className={`mt-1 ${isFivePerRow ? 'px-1.5 py-0.5 text-[9px]' : 'px-2.5 py-1 text-[10px]'} rounded bg-emerald-600 hover:bg-emerald-500 text-white font-bold flex items-center gap-1 shadow-sm`}
                           >
-                            <RotateCcw className="w-3 h-3" />
-                            <span>Restore / Print This</span>
+                            <RotateCcw className="w-2.5 h-2.5" />
+                            <span>Restore</span>
                           </button>
                         </div>
                       </div>
@@ -675,50 +679,85 @@ export const BarcodePrintModal: React.FC<BarcodePrintModalProps> = ({
                   return (
                     <div
                       key={key}
-                      className={`relative bg-white border border-slate-900 rounded-xl p-2.5 flex flex-col justify-between text-center overflow-hidden transition-all group hover:shadow-md print:border-black print:rounded-none ${getLabelHeightStyle()}`}
+                      className={`relative bg-white border border-slate-900 ${
+                        isFivePerRow ? 'rounded-lg p-1.5 print:p-1' : 'rounded-xl p-2.5'
+                      } flex flex-col justify-between text-center overflow-hidden transition-all group hover:shadow-md print:border-black print:rounded-none break-inside-avoid print:break-inside-avoid ${getLabelHeightStyle()}`}
                     >
                       {/* Top interactive hover bar: Instant Skip Button (Hidden in Print) */}
-                      <div className="print:hidden absolute top-1 right-1 opacity-80 group-hover:opacity-100 flex items-center gap-1 z-10">
+                      <div className="print:hidden absolute top-1 right-1 opacity-85 group-hover:opacity-100 flex items-center gap-1 z-10">
                         <button
                           onClick={() => toggleSkipLabel(key)}
-                          className="px-1.5 py-0.5 rounded bg-rose-600 hover:bg-rose-500 text-white font-bold text-[10px] flex items-center gap-0.5 shadow transition-all"
+                          className={`${
+                            isFivePerRow ? 'px-1 py-0.5 text-[8.5px]' : 'px-1.5 py-0.5 text-[10px]'
+                          } rounded bg-rose-600 hover:bg-rose-500 text-white font-bold flex items-center gap-0.5 shadow transition-all`}
                           title="Skip printing this specific label"
                         >
-                          <X className="w-3 h-3" />
+                          <X className={isFivePerRow ? 'w-2.5 h-2.5' : 'w-3 h-3'} />
                           <span>Skip</span>
                         </button>
                       </div>
 
-                      {/* Header: Society Name & Loose Badge */}
+                      {/* Header: Society Name & ID */}
                       {showSocietyHeader && (
-                        <div className="border-b border-dashed border-slate-300 pb-0.5 mb-1 flex items-center justify-between text-[9px] font-bold tracking-tight text-slate-700 uppercase">
+                        <div
+                          className={`border-b border-dashed border-slate-300 pb-0.5 mb-0.5 flex items-center justify-between ${
+                            isFivePerRow
+                              ? 'text-[7.5px] print:text-[6.5px] pr-10 print:pr-0'
+                              : 'text-[9px] pr-12 print:pr-0'
+                          } font-bold tracking-tight text-slate-700 uppercase`}
+                        >
                           <span className="truncate">{society.name}</span>
-                          <span className="text-[8px] text-slate-500 font-mono-code ml-1 shrink-0">
-                            ID: {product.id}
-                          </span>
+                          {!isFivePerRow && (
+                            <span className="text-[8px] text-slate-500 font-mono-code ml-1 shrink-0">
+                              ID: {product.id}
+                            </span>
+                          )}
                         </div>
                       )}
 
-                      {/* Product Name & Category & Net Wt Tag */}
-                      <div className="space-y-0.5 my-auto">
-                        <div className="font-extrabold text-xs sm:text-[13px] text-slate-900 leading-tight line-clamp-1">
+                      {/* Product Name & Category */}
+                      <div className="space-y-0 my-auto">
+                        <div
+                          className={`font-extrabold ${
+                            isFivePerRow
+                              ? 'text-[10px] sm:text-[11px] print:text-[8.5px]'
+                              : 'text-xs sm:text-[13px]'
+                          } text-slate-900 leading-tight line-clamp-1`}
+                          title={product.name}
+                        >
                           {product.name}
                         </div>
-                        <div className="text-[9px] text-slate-500 font-medium">
+                        <div
+                          className={`${
+                            isFivePerRow ? 'text-[8px] print:text-[6.5px]' : 'text-[9px]'
+                          } text-slate-500 font-medium leading-tight truncate`}
+                        >
                           {product.category}
                         </div>
                       </div>
 
                       {/* Barcode & QR Body */}
-                      <div className="my-1 flex items-center justify-center gap-2">
+                      <div className={`${isFivePerRow ? 'my-0.5 gap-1' : 'my-1 gap-2'} flex items-center justify-center`}>
                         {/* 1D Linear Barcode */}
                         {show1DBarcode && (
-                          <div className="flex-1 overflow-hidden">
+                          <div className="flex-1 min-w-0 overflow-hidden">
                             <BarcodeSvg
                               value={displayBarcode}
-                              height={labelFormat === 'a4-30' ? 28 : 34}
-                              width={labelFormat === 'a4-30' ? 1.2 : 1.35}
-                              fontSize={10}
+                              height={
+                                labelFormat === 'a4-30'
+                                  ? 20
+                                  : labelFormat === 'a4-24'
+                                  ? 24
+                                  : 34
+                              }
+                              width={
+                                labelFormat === 'a4-30'
+                                  ? 0.9
+                                  : labelFormat === 'a4-24'
+                                  ? 1.0
+                                  : 1.35
+                              }
+                              fontSize={isFivePerRow ? 8 : 10}
                             />
                           </div>
                         )}
@@ -732,6 +771,10 @@ export const BarcodePrintModal: React.FC<BarcodePrintModalProps> = ({
                               className={
                                 labelFormat === 'shelf-card'
                                   ? 'w-16 h-16 object-contain'
+                                  : labelFormat === 'a4-30'
+                                  ? 'w-7 h-7 print:w-6 print:h-6 object-contain'
+                                  : labelFormat === 'a4-24'
+                                  ? 'w-8 h-8 print:w-7 print:h-7 object-contain'
                                   : 'w-10 h-10 object-contain'
                               }
                             />
@@ -740,24 +783,44 @@ export const BarcodePrintModal: React.FC<BarcodePrintModalProps> = ({
                       </div>
 
                       {/* Footer: Price, Batch, Unit */}
-                      <div className="pt-1 border-t border-dashed border-slate-300 flex items-center justify-between text-slate-900">
+                      <div
+                        className={`${
+                          isFivePerRow ? 'pt-0.5 gap-1' : 'pt-1 gap-1.5'
+                        } border-t border-dashed border-slate-300 flex items-center justify-between text-slate-900`}
+                      >
                         {showPrice && (
-                          <div className="font-black text-xs font-mono-code">
+                          <div
+                            className={`font-black ${
+                              isFivePerRow ? 'text-[9.5px] print:text-[8px]' : 'text-xs'
+                            } font-mono-code whitespace-nowrap`}
+                          >
                             ₹{stickerPrice.toFixed(2)}
-                            <span className="text-[9px] font-normal text-slate-600">
+                            <span
+                              className={`${
+                                isFivePerRow ? 'text-[7px] print:text-[6.5px]' : 'text-[9px]'
+                              } font-normal text-slate-600`}
+                            >
                               {priceSuffix}
                             </span>
                           </div>
                         )}
 
                         {showBatchInfo && (
-                          <div className="text-[8px] font-mono-code text-slate-500">
-                            Batch: {product.batchNo}
+                          <div
+                            className={`${
+                              isFivePerRow ? 'text-[7.5px] print:text-[6.5px]' : 'text-[8px]'
+                            } font-mono-code text-slate-500 whitespace-nowrap truncate`}
+                          >
+                            {isFivePerRow ? `B:${product.batchNo}` : `Batch: ${product.batchNo}`}
                           </div>
                         )}
 
-                        <div className="text-[8px] font-mono-code text-emerald-800 font-bold bg-emerald-50 px-1 py-0.2 rounded print:hidden">
-                          Stock: {product.stock} {product.unit}
+                        <div
+                          className={`${
+                            isFivePerRow ? 'text-[7px] px-1' : 'text-[8px] px-1 py-0.2'
+                          } font-mono-code text-emerald-800 font-bold bg-emerald-50 rounded whitespace-nowrap print:hidden`}
+                        >
+                          {isFivePerRow ? `Stk:${product.stock}` : `Stock: ${product.stock} ${product.unit}`}
                         </div>
                       </div>
                     </div>
@@ -798,7 +861,7 @@ export const BarcodePrintModal: React.FC<BarcodePrintModalProps> = ({
 
         {/* TAB 2: Product Selection Table & Granular Skip Settings */}
         {activeTab === 'selection' && (
-          <div className="w-full max-w-6xl bg-white rounded-2xl shadow-xl border border-slate-200 overflow-hidden text-xs">
+          <div className="w-full max-w-[1440px] bg-white rounded-2xl shadow-xl border border-slate-200 overflow-hidden text-xs">
             {/* Filter toolbar inside selection tab */}
             <div className="p-4 bg-slate-50 border-b border-slate-200 flex flex-wrap items-center justify-between gap-3">
               <div className="relative w-full sm:w-72">

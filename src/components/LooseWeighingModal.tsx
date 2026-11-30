@@ -393,49 +393,49 @@ export const LooseWeighingModal: React.FC<LooseWeighingModalProps> = ({
           />
         )}
       </div>
-      <div className="fixed inset-0 z-50 bg-slate-950/85 backdrop-blur-sm flex items-center justify-center p-3 sm:p-4">
-        <div className="bg-white rounded-2xl max-w-5xl w-full shadow-2xl border border-slate-200 overflow-hidden flex flex-col max-h-[92vh]">
+      <div className="fixed inset-0 z-50 bg-slate-950/85 backdrop-blur-sm flex items-center justify-center p-2">
+        <div className="bg-white rounded-2xl max-w-6xl w-full shadow-2xl border border-slate-200 overflow-hidden flex flex-col max-h-[96vh]">
           {/* Header Bar */}
-          <div className="print:hidden px-6 py-3 bg-slate-900 text-white flex flex-wrap items-center justify-between gap-3 border-b border-slate-800">
-            <div className="flex items-center gap-3">
-              <div className="w-10 h-10 rounded-xl bg-amber-500/20 border border-amber-500/40 flex items-center justify-center text-amber-400">
-                <Scale className="w-6 h-6" />
+          <div className="print:hidden px-4 py-2 bg-slate-900 text-white flex flex-wrap md:flex-nowrap items-center justify-between gap-2 border-b border-slate-800 shrink-0">
+            <div className="flex items-center gap-2.5 min-w-0">
+              <div className="w-8 h-8 rounded-lg bg-amber-500/20 border border-amber-500/40 flex items-center justify-center text-amber-400 shrink-0">
+                <Scale className="w-4 h-4" />
               </div>
-              <div>
-                <h3 className="font-extrabold text-base leading-tight">
+              <div className="min-w-0">
+                <h3 className="font-extrabold text-sm leading-tight truncate">
                   Loose Item Weighing & Package Barcode Registry
                 </h3>
-                <p className="text-xs text-slate-400">
+                <p className="text-[10px] text-slate-400 truncate">
                   Measure loose weights · Save & Proceed · Multiple item printing · Stock deducted ONLY upon checkout sale
                 </p>
               </div>
             </div>
 
-            <div className="flex items-center gap-2">
+            <div className="flex items-center gap-1.5 shrink-0">
               {/* View Tabs */}
-              <div className="bg-slate-800 p-1 rounded-xl border border-slate-700 flex items-center text-xs">
+              <div className="bg-slate-800 p-0.5 rounded-lg border border-slate-700 flex items-center text-[11px]">
                 <button
                   type="button"
                   onClick={() => setActiveModalTab('weigh')}
-                  className={`px-3 py-1.5 rounded-lg font-bold transition-all flex items-center gap-1.5 ${
+                  className={`px-2.5 py-1 rounded-md font-bold transition-all flex items-center gap-1 ${
                     activeModalTab === 'weigh'
                       ? 'bg-emerald-600 text-white shadow'
                       : 'text-slate-400 hover:text-white'
                   }`}
                 >
-                  <Scale className="w-3.5 h-3.5" />
+                  <Scale className="w-3 h-3" />
                   <span>Scale & Measure</span>
                 </button>
                 <button
                   type="button"
                   onClick={() => setActiveModalTab('registry')}
-                  className={`px-3 py-1.5 rounded-lg font-bold transition-all flex items-center gap-1.5 ${
+                  className={`px-2.5 py-1 rounded-md font-bold transition-all flex items-center gap-1 ${
                     activeModalTab === 'registry'
                       ? 'bg-emerald-600 text-white shadow'
                       : 'text-slate-400 hover:text-white'
                   }`}
                 >
-                  <Layers className="w-3.5 h-3.5" />
+                  <Layers className="w-3 h-3" />
                   <span>Printed Packets Registry ({unsoldPacketsCount} Unsold)</span>
                 </button>
               </div>
@@ -443,53 +443,53 @@ export const LooseWeighingModal: React.FC<LooseWeighingModalProps> = ({
               <button
                 type="button"
                 onClick={onClose}
-                className="group flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-slate-800 hover:bg-rose-600 text-slate-200 hover:text-white text-xs font-bold border border-slate-700 hover:border-rose-500 transition-all shadow-sm active:scale-95 cursor-pointer"
+                className="group flex items-center gap-1 px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-rose-600 text-slate-200 hover:text-white text-[11px] font-bold border border-slate-700 hover:border-rose-500 transition-all shadow-sm active:scale-95 cursor-pointer"
                 title="Close Window (or press Esc key)"
               >
-                <X className="w-4 h-4 text-rose-400 group-hover:text-white transition-colors" />
-                <span>Close ✕</span>
+                <X className="w-3.5 h-3.5 text-rose-400 group-hover:text-white transition-colors" />
+                <span>Close</span>
               </button>
             </div>
           </div>
 
           {/* TAB 1: WEIGH, MEASURE & SAVE */}
           {activeModalTab === 'weigh' && (
-            <div className="p-4 sm:p-6 overflow-y-auto flex-1 grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+            <div className="p-3 overflow-y-auto flex-1 grid grid-cols-1 lg:grid-cols-12 gap-3.5 items-stretch">
               {/* LEFT COLUMN: PRODUCT SELECTOR & SCALE INPUT */}
-              <div className="print:hidden lg:col-span-7 space-y-4">
+              <div className="print:hidden lg:col-span-7 space-y-2.5">
                 {addedSuccessMsg && (
-                  <div className="p-3 bg-emerald-50 border border-emerald-300 rounded-xl text-xs font-bold text-emerald-900 flex items-center gap-2 animate-fadeIn shadow-sm">
-                    <CheckCircle2 className="w-4 h-4 text-emerald-600 flex-shrink-0" />
+                  <div className="px-2.5 py-1.5 bg-emerald-50 border border-emerald-300 rounded-lg text-[11px] font-bold text-emerald-900 flex items-center gap-1.5 animate-fadeIn shadow-sm">
+                    <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 flex-shrink-0" />
                     <span>{addedSuccessMsg}</span>
                   </div>
                 )}
 
                 {duplicateWarning && (
-                  <div className="p-3 bg-amber-50 border border-amber-300 rounded-xl text-xs font-bold text-amber-900 flex items-center gap-2 animate-fadeIn">
-                    <AlertTriangle className="w-4 h-4 text-amber-600 flex-shrink-0" />
+                  <div className="px-2.5 py-1.5 bg-amber-50 border border-amber-300 rounded-lg text-[11px] font-bold text-amber-900 flex items-center gap-1.5 animate-fadeIn">
+                    <AlertTriangle className="w-3.5 h-3.5 text-amber-600 flex-shrink-0" />
                     <span>{duplicateWarning}</span>
                   </div>
                 )}
 
                 {/* Product Selector Bar */}
-                <div className="bg-slate-50 p-3.5 rounded-2xl border border-slate-200 space-y-2.5">
-                  <label className="text-xs font-bold text-slate-700 uppercase tracking-wider block">
+                <div className="bg-slate-50 p-2.5 rounded-xl border border-slate-200 space-y-1.5">
+                  <label className="text-[10px] font-bold text-slate-700 uppercase tracking-wider block">
                     1. Select Inventory Stock Product to Measure:
                   </label>
 
                   <div className="relative">
-                    <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                    <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2" />
                     <input
                       type="text"
                       value={productSearchQuery}
                       onChange={(e) => setProductSearchQuery(e.target.value)}
                       placeholder="Search loose items by name, barcode, or category..."
-                      className="w-full pl-9 pr-4 py-2 text-xs bg-white border border-slate-300 rounded-xl focus:outline-none focus:ring-2 focus:ring-emerald-500 font-medium"
+                      className="w-full pl-8 pr-3 py-1.5 text-[11px] bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-emerald-500 font-medium"
                     />
                   </div>
 
                   {/* Product Pick Grid */}
-                  <div className="max-h-44 overflow-y-auto pr-1 space-y-1.5 border-t border-slate-200 pt-2">
+                  <div className="max-h-32 overflow-y-auto pr-1 space-y-1 border-t border-slate-200 pt-1.5">
                     {filteredCatalog.map((p) => {
                       const isSelected = p.id === selectedProductId;
                       return (
@@ -497,23 +497,23 @@ export const LooseWeighingModal: React.FC<LooseWeighingModalProps> = ({
                           key={p.id}
                           type="button"
                           onClick={() => setSelectedProductId(p.id)}
-                          className={`w-full p-2.5 rounded-xl border text-left flex items-center justify-between transition-all ${
+                          className={`w-full px-2.5 py-1.5 rounded-lg border text-left flex items-center justify-between transition-all ${
                             isSelected
-                              ? 'border-emerald-600 bg-emerald-50/80 ring-2 ring-emerald-500/30'
+                              ? 'border-emerald-600 bg-emerald-50/80 ring-1 ring-emerald-500/30'
                               : 'border-slate-200 bg-white hover:border-slate-300'
                           }`}
                         >
-                          <div>
-                            <div className="font-bold text-xs text-slate-900">{p.name}</div>
-                            <div className="text-[10px] text-slate-500 font-mono-code">
+                          <div className="min-w-0 pr-2">
+                            <div className="font-bold text-[11px] text-slate-900 leading-tight truncate">{p.name}</div>
+                            <div className="text-[9.5px] text-slate-500 font-mono-code leading-tight truncate">
                               {p.category} · Base Code: {p.barcode}
                             </div>
                           </div>
-                          <div className="text-right">
-                            <div className="font-extrabold text-xs text-emerald-800 font-mono-code">
+                          <div className="text-right shrink-0">
+                            <div className="font-extrabold text-[11px] text-emerald-800 font-mono-code leading-tight">
                               ₹{p.sellingPrice.toFixed(2)}/{p.unit}
                             </div>
-                            <div className="text-[10px] text-slate-500 font-medium">
+                            <div className="text-[9.5px] text-slate-500 font-medium leading-tight">
                               Stock: {p.stock} {p.unit}
                             </div>
                           </div>
@@ -524,14 +524,14 @@ export const LooseWeighingModal: React.FC<LooseWeighingModalProps> = ({
                 </div>
 
                 {/* Weighing & Scale Calculator */}
-                <div className="bg-amber-50/60 border border-amber-200 p-4 rounded-2xl space-y-3">
+                <div className="bg-amber-50/60 border border-amber-200 p-2.5 rounded-xl space-y-2">
                   <div className="flex items-center justify-between gap-2">
-                    <span className="text-xs font-bold text-amber-950 uppercase tracking-wider flex items-center gap-1.5">
-                      <Scale className="w-4 h-4 text-amber-600" />
+                    <span className="text-[10px] font-bold text-amber-950 uppercase tracking-wider flex items-center gap-1">
+                      <Scale className="w-3.5 h-3.5 text-amber-600" />
                       2. Enter Measured Scale Quantity:
                     </span>
-                    <div className="flex items-center gap-2">
-                      <span className="text-xs font-mono-code font-bold bg-amber-200/80 px-2 py-0.5 rounded text-amber-950">
+                    <div className="flex items-center gap-1.5">
+                      <span className="text-[10px] font-mono-code font-bold bg-amber-200/80 px-1.5 py-0.5 rounded text-amber-950">
                         {selectedProduct
                           ? `Rate: ₹${selectedProduct.sellingPrice.toFixed(2)} / ${selectedProduct.unit}`
                           : 'Select a product above'}
@@ -546,7 +546,7 @@ export const LooseWeighingModal: React.FC<LooseWeighingModalProps> = ({
                           setPacketQuantity(1);
                           setGeneratedBarcode('');
                         }}
-                        className="text-[10px] font-bold px-2 py-0.5 rounded bg-white hover:bg-amber-100 text-amber-900 border border-amber-300 transition-colors cursor-pointer"
+                        className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-white hover:bg-amber-100 text-amber-900 border border-amber-300 transition-colors cursor-pointer"
                         title="Reset all options to default 0"
                       >
                         Reset
@@ -555,7 +555,7 @@ export const LooseWeighingModal: React.FC<LooseWeighingModalProps> = ({
                   </div>
 
                   {/* Quick Weight Presets */}
-                  <div className="grid grid-cols-5 gap-1.5 text-xs">
+                  <div className="grid grid-cols-5 gap-1 text-[10.5px]">
                     {[50, 100, 250, 500, 1000].map((gram) => (
                       <button
                         key={gram}
@@ -565,7 +565,7 @@ export const LooseWeighingModal: React.FC<LooseWeighingModalProps> = ({
                           setWeightInputGrams(gram);
                           setWeightInputText(String(gram));
                         }}
-                        className={`py-2 px-1 rounded-xl border font-mono-code font-bold text-center transition-all ${
+                        className={`py-1 px-1 rounded-lg border font-mono-code font-bold text-center transition-all ${
                           !selectedProduct
                             ? 'bg-slate-100 text-slate-400 border-slate-200 cursor-not-allowed'
                             : weightInputGrams === gram
@@ -579,9 +579,9 @@ export const LooseWeighingModal: React.FC<LooseWeighingModalProps> = ({
                   </div>
 
                   {/* Numerical Grams / ML Input */}
-                  <div className="flex items-center gap-3 bg-white p-3 rounded-xl border border-slate-300">
+                  <div className="flex items-center gap-2.5 bg-white px-2.5 py-2 rounded-lg border border-slate-300">
                     <div className="flex-1">
-                      <label className="text-[10px] font-bold text-slate-500 block">
+                      <label className="text-[9.5px] font-bold text-slate-500 block leading-tight">
                         Measured Scale Amount ({selectedProduct && (selectedProduct.unit === 'LTR' || selectedProduct.unit === 'ML') ? 'ML' : 'Grams'}):
                       </label>
                       <input
@@ -601,33 +601,33 @@ export const LooseWeighingModal: React.FC<LooseWeighingModalProps> = ({
                             setWeightInputGrams(0);
                           }
                         }}
-                        className="w-full text-lg font-extrabold font-mono-code text-slate-900 focus:outline-none"
+                        className="w-full text-sm font-extrabold font-mono-code text-slate-900 focus:outline-none"
                         placeholder="0"
                       />
                     </div>
-                    <div className="text-right border-l border-slate-200 pl-3">
-                      <span className="text-[10px] text-slate-500 uppercase block font-bold">
+                    <div className="text-right border-l border-slate-200 pl-2.5">
+                      <span className="text-[9.5px] text-slate-500 uppercase block font-bold leading-tight">
                         Calculated Package Price:
                       </span>
-                      <span className="text-xl font-black text-emerald-700 font-mono-code">
+                      <span className="text-base font-black text-emerald-700 font-mono-code leading-tight">
                         ₹{packageInfo.price.toFixed(2)}
                       </span>
                     </div>
                   </div>
 
                   {/* Number of Packets (Quantity) Input */}
-                  <div className="flex items-center justify-between bg-white p-3 rounded-xl border border-slate-300">
+                  <div className="flex items-center justify-between bg-white px-2.5 py-1.5 rounded-lg border border-slate-300">
                     <div>
-                      <label className="text-[10px] font-bold text-slate-500 uppercase block">
+                      <label className="text-[9.5px] font-bold text-slate-500 uppercase block leading-tight">
                         Number of Packets (Barcodes):
                       </label>
-                      <span className="text-[11px] text-slate-400">Default 1. Increase to generate multiple stickers at once</span>
+                      <span className="text-[9.5px] text-slate-400">Default 1. Increase to generate multiple stickers at once</span>
                     </div>
-                    <div className="flex items-center gap-2">
+                    <div className="flex items-center gap-1.5">
                       <button
                         type="button"
                         onClick={() => setPacketQuantity((q) => Math.max(1, q - 1))}
-                        className="w-7 h-7 bg-slate-100 hover:bg-slate-200 text-slate-700 font-extrabold rounded-lg flex items-center justify-center text-xs"
+                        className="w-6 h-6 bg-slate-100 hover:bg-slate-200 text-slate-700 font-extrabold rounded-md flex items-center justify-center text-xs"
                       >
                         -
                       </button>
@@ -639,12 +639,12 @@ export const LooseWeighingModal: React.FC<LooseWeighingModalProps> = ({
                         onChange={(e) =>
                           setPacketQuantity(Math.max(1, parseInt(e.target.value, 10) || 1))
                         }
-                        className="w-12 text-center text-sm font-extrabold font-mono-code bg-slate-50 border border-slate-300 rounded-lg py-1 focus:outline-none"
+                        className="w-10 text-center text-xs font-extrabold font-mono-code bg-slate-50 border border-slate-300 rounded-md py-0.5 focus:outline-none"
                       />
                       <button
                         type="button"
                         onClick={() => setPacketQuantity((q) => Math.min(50, q + 1))}
-                        className="w-7 h-7 bg-slate-100 hover:bg-slate-200 text-slate-700 font-extrabold rounded-lg flex items-center justify-center text-xs"
+                        className="w-6 h-6 bg-slate-100 hover:bg-slate-200 text-slate-700 font-extrabold rounded-md flex items-center justify-center text-xs"
                       >
                         +
                       </button>
@@ -652,85 +652,87 @@ export const LooseWeighingModal: React.FC<LooseWeighingModalProps> = ({
                   </div>
 
                   {/* Explicit Inventory Stock Guarantee Note */}
-                  <div className="bg-amber-100/70 border border-amber-300 p-2.5 rounded-xl text-[11px] text-amber-950 font-mono-code space-y-1">
+                  <div className="bg-amber-100/70 border border-amber-300 px-2.5 py-1.5 rounded-lg text-[9.5px] text-amber-950 font-mono-code">
                     <div className="font-bold flex items-center gap-1 text-amber-900">
-                      <Info className="w-3.5 h-3.5 text-amber-700 flex-shrink-0" />
+                      <Info className="w-3 h-3 text-amber-700 flex-shrink-0" />
                       <span>Stock Deduction Policy:</span>
                     </div>
-                    <p className="text-[10px] text-amber-900/90 leading-tight">
+                    <p className="text-[9.5px] text-amber-900/90 leading-snug mt-0.5">
                       {selectedProduct ? (
                         <>
-                          Current Inventory Stock: <strong>{selectedProduct.stock} {selectedProduct.unit}</strong>.{' '}
+                          Current Stock: <strong>{selectedProduct.stock} {selectedProduct.unit}</strong>.{' '}
                         </>
                       ) : (
                         <>Select an inventory product above to view live stock. </>
                       )}
-                      Stock remains <strong>UNTOUCHED</strong> when saving to the registry. Stock will be subtracted <strong>ONLY</strong> when scanned and sold at POS checkout payment completion!
+                      Stock remains <strong>UNTOUCHED</strong> when saving to the registry & is deducted <strong>ONLY</strong> upon POS checkout sale!
                     </p>
                   </div>
                 </div>
               </div>
 
               {/* RIGHT COLUMN: PREVIEW & SAVE & PROCEED BUTTON */}
-              <div className="lg:col-span-5 flex flex-col items-center justify-between h-full space-y-4">
-                <div className="w-full text-center space-y-1">
-                  <span className="text-xs font-bold uppercase tracking-wider text-slate-600 flex items-center justify-center gap-1.5">
-                    <Tag className="w-4 h-4 text-emerald-600" />
+              <div className="lg:col-span-5 flex flex-col items-center justify-between h-full space-y-2.5">
+                <div className="w-full text-center space-y-0.5">
+                  <span className="text-[11px] font-bold uppercase tracking-wider text-slate-600 flex items-center justify-center gap-1">
+                    <Tag className="w-3.5 h-3.5 text-emerald-600" />
                     Package Barcode Sticker Preview
                   </span>
-                  <p className="text-[11px] text-slate-500">
+                  <p className="text-[10px] text-slate-500">
                     Unique Code: <strong className="font-mono-code text-slate-800">{generatedBarcode || '---'}</strong>
                   </p>
                 </div>
 
                 {/* Printable Sticker Card or Ready for New Entry Placeholder */}
                 {!selectedProduct || weightInputGrams <= 0 ? (
-                  <div className="bg-slate-50 border-2 border-dashed border-slate-300 rounded-2xl p-8 text-center space-y-3 w-full max-w-xs my-auto">
-                    <div className="w-12 h-12 rounded-full bg-emerald-100 flex items-center justify-center mx-auto text-emerald-600">
-                      <Scale className="w-6 h-6" />
+                  <div className="bg-slate-50 border-2 border-dashed border-slate-300 rounded-xl p-5 text-center space-y-2 w-full max-w-[270px] my-auto">
+                    <div className="w-10 h-10 rounded-full bg-emerald-100 flex items-center justify-center mx-auto text-emerald-600">
+                      <Scale className="w-5 h-5" />
                     </div>
-                    <div className="font-extrabold text-slate-900 text-sm">Ready for New Entry</div>
-                    <p className="text-xs text-slate-500 leading-relaxed">
+                    <div className="font-extrabold text-slate-900 text-xs">Ready for New Entry</div>
+                    <p className="text-[11px] text-slate-500 leading-snug">
                       {!selectedProduct
                         ? 'Select a product from the list and enter weight or volume to generate a package barcode sticker.'
                         : 'Enter weight or volume on the left to measure and generate a fresh package barcode sticker.'}
                     </p>
                   </div>
                 ) : (
-                  <BarcodeSticker 
-                    id="printable-barcode-sheet"
-                    packet={{
-                      id: 'temp',
-                      productId: selectedProduct.id,
-                      productName: selectedProduct.name,
-                      baseBarcode: selectedProduct.barcode,
-                      uniqueBarcode: generatedBarcode,
-                      measuredGramsOrMl: weightInputGrams,
-                      weightText: packageInfo.netText,
-                      quantityInBaseUnit: packageInfo.qtyInBase,
-                      unitPrice: packageInfo.effectiveUnitPrice ?? selectedProduct.sellingPrice,
-                      calculatedPrice: packageInfo.price,
-                      unit: selectedProduct.unit,
-                      createdAt: new Date().toISOString(),
-                      status: 'UNSOLD',
-                    }} 
-                    societyName={society.name} 
-                  />
+                  <div className="my-auto">
+                    <BarcodeSticker 
+                      id="printable-barcode-sheet"
+                      packet={{
+                        id: 'temp',
+                        productId: selectedProduct.id,
+                        productName: selectedProduct.name,
+                        baseBarcode: selectedProduct.barcode,
+                        uniqueBarcode: generatedBarcode,
+                        measuredGramsOrMl: weightInputGrams,
+                        weightText: packageInfo.netText,
+                        quantityInBaseUnit: packageInfo.qtyInBase,
+                        unitPrice: packageInfo.effectiveUnitPrice ?? selectedProduct.sellingPrice,
+                        calculatedPrice: packageInfo.price,
+                        unit: selectedProduct.unit,
+                        createdAt: new Date().toISOString(),
+                        status: 'UNSOLD',
+                      }} 
+                      societyName={society.name} 
+                    />
+                  </div>
                 )}
 
                 {/* Action Buttons */}
-                <div className="print:hidden w-full space-y-2 pt-2">
+                <div className="print:hidden w-full space-y-1.5 pt-1">
                   <button
                     type="button"
                     onClick={handleSaveAndProceedClick}
                     disabled={!selectedProduct || weightInputGrams <= 0}
-                    className={`w-full py-3 px-4 rounded-xl font-extrabold text-xs flex items-center justify-center gap-2 shadow-lg transition-all ${
+                    className={`w-full py-2 px-3 rounded-lg font-extrabold text-[11px] flex items-center justify-center gap-1.5 shadow transition-all ${
                       !selectedProduct || weightInputGrams <= 0
                         ? 'bg-slate-200 text-slate-400 cursor-not-allowed shadow-none'
                         : 'bg-emerald-600 hover:bg-emerald-500 text-white shadow-emerald-950/30 hover:scale-[1.01]'
                     }`}
                   >
-                    <BookmarkPlus className="w-4 h-4 text-emerald-200" />
+                    <BookmarkPlus className="w-3.5 h-3.5 text-emerald-200" />
                     <span>SAVE & Proceed</span>
                   </button>
 
@@ -739,13 +741,13 @@ export const LooseWeighingModal: React.FC<LooseWeighingModalProps> = ({
                       type="button"
                       onClick={handleAddToBillNow}
                       disabled={!selectedProduct || weightInputGrams <= 0}
-                      className={`w-full py-2.5 px-4 rounded-xl font-bold text-xs flex items-center justify-center gap-2 transition-all ${
+                      className={`w-full py-1.5 px-3 rounded-lg font-bold text-[11px] flex items-center justify-center gap-1.5 transition-all ${
                         !selectedProduct || weightInputGrams <= 0
                           ? 'bg-slate-100 text-slate-400 cursor-not-allowed'
                           : 'bg-slate-900 hover:bg-slate-800 text-white shadow'
                       }`}
                     >
-                      <PlusCircle className="w-4 h-4 text-emerald-400" />
+                      <PlusCircle className="w-3.5 h-3.5 text-emerald-400" />
                       <span>Add Directly to Active POS Bill</span>
                     </button>
                   )}
@@ -756,40 +758,40 @@ export const LooseWeighingModal: React.FC<LooseWeighingModalProps> = ({
 
           {/* TAB 2: PRINTED LOOSE PACKETS REGISTRY & MULTI-SELECT PRINT */}
           {activeModalTab === 'registry' && (
-            <div className="p-4 sm:p-6 overflow-y-auto flex-1 space-y-4">
-              <div className="bg-slate-50 p-4 rounded-2xl border border-slate-200 flex flex-wrap items-center justify-between gap-3 text-xs">
+            <div className="p-3 overflow-y-auto flex-1 space-y-2.5">
+              <div className="bg-slate-50 p-2.5 rounded-xl border border-slate-200 flex flex-wrap items-center justify-between gap-2 text-[11px]">
                 {/* Search & Filter */}
                 <div className="relative flex-1 min-w-[200px]">
-                  <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                  <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2" />
                   <input
                     type="text"
                     value={registrySearchQuery}
                     onChange={(e) => setRegistrySearchQuery(e.target.value)}
                     placeholder="Search registered packages by unique barcode or name..."
-                    className="w-full pl-9 pr-4 py-2 bg-white border border-slate-300 rounded-xl focus:outline-none focus:ring-2 focus:ring-emerald-500 font-medium"
+                    className="w-full pl-8 pr-3 py-1.5 bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-emerald-500 font-medium text-[11px]"
                   />
                 </div>
 
-                <div className="flex items-center gap-2 flex-wrap">
+                <div className="flex items-center gap-1.5 flex-wrap">
                   {selectedRegistryIds.size > 0 && (
                     <button
                       type="button"
                       onClick={handlePrintSelectedPackets}
-                      className="px-3 py-1.5 bg-emerald-600 hover:bg-emerald-500 text-white font-bold rounded-xl flex items-center gap-1.5 shadow"
+                      className="px-2.5 py-1 bg-emerald-600 hover:bg-emerald-500 text-white font-bold rounded-lg flex items-center gap-1 shadow text-[11px]"
                     >
-                      <Printer className="w-3.5 h-3.5" />
+                      <Printer className="w-3 h-3" />
                       <span>Print Selected ({selectedRegistryIds.size})</span>
                     </button>
                   )}
 
                   <span className="text-slate-500 font-semibold">Status:</span>
-                  <div className="bg-white border border-slate-300 rounded-xl p-0.5 flex items-center">
+                  <div className="bg-white border border-slate-300 rounded-lg p-0.5 flex items-center">
                     {(['ALL', 'UNSOLD', 'SOLD'] as const).map((st) => (
                       <button
                         key={st}
                         type="button"
                         onClick={() => setRegistryStatusFilter(st)}
-                        className={`px-3 py-1 rounded-lg font-bold text-xs transition-all ${
+                        className={`px-2.5 py-0.5 rounded-md font-bold text-[11px] transition-all ${
                           registryStatusFilter === st
                             ? 'bg-slate-900 text-white shadow'
                             : 'text-slate-600 hover:text-slate-900'
@@ -807,12 +809,12 @@ export const LooseWeighingModal: React.FC<LooseWeighingModalProps> = ({
               </div>
 
               {/* Registry List Table with Checkboxes */}
-              <div className="bg-white rounded-2xl border border-slate-200 overflow-hidden shadow-sm text-xs">
-                <div className="overflow-x-auto max-h-[50vh]">
+              <div className="bg-white rounded-xl border border-slate-200 overflow-hidden shadow-sm text-[11px]">
+                <div className="overflow-x-auto max-h-[58vh]">
                   <table className="w-full text-left border-collapse">
-                    <thead className="bg-slate-100 text-slate-700 font-bold uppercase tracking-wider text-[11px] sticky top-0 z-10 border-b border-slate-200">
+                    <thead className="bg-slate-100 text-slate-700 font-bold uppercase tracking-wider text-[10px] sticky top-0 z-10 border-b border-slate-200">
                       <tr>
-                        <th className="py-3 px-4 w-12 text-center">
+                        <th className="py-2 px-3 w-10 text-center">
                           <button
                             type="button"
                             onClick={handleToggleSelectAll}
@@ -820,19 +822,19 @@ export const LooseWeighingModal: React.FC<LooseWeighingModalProps> = ({
                             title="Select All"
                           >
                             {selectedRegistryIds.size === filteredRegistry.length && filteredRegistry.length > 0 ? (
-                              <CheckSquare className="w-4 h-4 text-emerald-600 inline" />
+                              <CheckSquare className="w-3.5 h-3.5 text-emerald-600 inline" />
                             ) : (
-                              <Square className="w-4 h-4 inline" />
+                              <Square className="w-3.5 h-3.5 inline" />
                             )}
                           </button>
                         </th>
-                        <th className="py-3 px-4">Unique Package Barcode</th>
-                        <th className="py-3 px-4">Product Name</th>
-                        <th className="py-3 px-4 text-center">Net Weight / Vol</th>
-                        <th className="py-3 px-4 text-right">Pack Price</th>
-                        <th className="py-3 px-4 text-center">Created On</th>
-                        <th className="py-3 px-4 text-center">Status</th>
-                        <th className="py-3 px-4 text-center">Actions</th>
+                        <th className="py-2 px-3">Unique Package Barcode</th>
+                        <th className="py-2 px-3">Product Name</th>
+                        <th className="py-2 px-3 text-center">Net Weight / Vol</th>
+                        <th className="py-2 px-3 text-right">Pack Price</th>
+                        <th className="py-2 px-3 text-center">Created On</th>
+                        <th className="py-2 px-3 text-center">Status</th>
+                        <th className="py-2 px-3 text-center">Actions</th>
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-slate-200">
@@ -846,37 +848,37 @@ export const LooseWeighingModal: React.FC<LooseWeighingModalProps> = ({
                               isSold ? 'bg-slate-50/70 text-slate-500' : ''
                             }`}
                           >
-                            <td className="py-3 px-4 text-center">
+                            <td className="py-2 px-3 text-center">
                               <input
                                 type="checkbox"
                                 checked={isChecked}
                                 onChange={() => handleToggleSelectOne(pk.id)}
-                                className="rounded text-emerald-600 focus:ring-emerald-500 cursor-pointer w-4 h-4"
+                                className="rounded text-emerald-600 focus:ring-emerald-500 cursor-pointer w-3.5 h-3.5"
                               />
                             </td>
-                            <td className="py-3 px-4 font-mono-code font-bold text-slate-900">
+                            <td className="py-2 px-3 font-mono-code font-bold text-slate-900">
                               {pk.uniqueBarcode}
                             </td>
-                            <td className="py-3 px-4">
+                            <td className="py-2 px-3">
                               <div className="font-extrabold text-slate-900">{pk.productName}</div>
-                              <div className="text-[10px] text-slate-500 font-mono-code">
+                              <div className="text-[9.5px] text-slate-500 font-mono-code">
                                 Base Code: {pk.baseBarcode}
                               </div>
                             </td>
-                            <td className="py-3 px-4 text-center font-mono-code font-bold">
-                              <span className="bg-emerald-50 text-emerald-800 px-2 py-0.5 rounded border border-emerald-200">
+                            <td className="py-2 px-3 text-center font-mono-code font-bold">
+                              <span className="bg-emerald-50 text-emerald-800 px-1.5 py-0.5 rounded border border-emerald-200 text-[10px]">
                                 {pk.weightText}
                               </span>
                             </td>
-                            <td className="py-3 px-4 text-right font-extrabold font-mono-code text-slate-900">
+                            <td className="py-2 px-3 text-right font-extrabold font-mono-code text-slate-900">
                               ₹{pk.calculatedPrice.toFixed(2)}
                             </td>
-                            <td className="py-3 px-4 text-center text-[10px] font-mono-code text-slate-500">
+                            <td className="py-2 px-3 text-center text-[10px] font-mono-code text-slate-500">
                               {pk.createdAt}
                             </td>
-                            <td className="py-3 px-4 text-center">
+                            <td className="py-2 px-3 text-center">
                               <span
-                                className={`px-2.5 py-1 rounded-full text-[10px] font-extrabold font-mono-code ${
+                                className={`px-2 py-0.5 rounded-full text-[9.5px] font-extrabold font-mono-code ${
                                   isSold
                                     ? 'bg-slate-200 text-slate-700'
                                     : 'bg-emerald-100 text-emerald-800 border border-emerald-300'
@@ -885,11 +887,11 @@ export const LooseWeighingModal: React.FC<LooseWeighingModalProps> = ({
                                 {isSold ? `✓ SOLD (${pk.soldAtInvoiceNo || 'POS'})` : '● UNSOLD (IN STOCK)'}
                               </span>
                             </td>
-                            <td className="py-3 px-4 text-center space-x-1.5">
+                            <td className="py-2 px-3 text-center space-x-1">
                               <button
                                 type="button"
                                 onClick={() => handlePrintSinglePacket(pk)}
-                                className="px-2.5 py-1 bg-slate-900 hover:bg-slate-800 text-white rounded-lg font-bold text-[11px] inline-flex items-center gap-1 shadow-xs"
+                                className="px-2 py-0.5 bg-slate-900 hover:bg-slate-800 text-white rounded-md font-bold text-[10px] inline-flex items-center gap-1 shadow-xs"
                                 title="Print this packet barcode label"
                               >
                                 <Printer className="w-3 h-3 text-emerald-400" />
@@ -903,7 +905,7 @@ export const LooseWeighingModal: React.FC<LooseWeighingModalProps> = ({
                                   className="p-1 text-slate-400 hover:text-rose-600 rounded transition-colors inline-block"
                                   title="Delete Unsold Sticker Record"
                                 >
-                                  <Trash2 className="w-4 h-4" />
+                                  <Trash2 className="w-3.5 h-3.5" />
                                 </button>
                               )}
                             </td>
@@ -915,10 +917,10 @@ export const LooseWeighingModal: React.FC<LooseWeighingModalProps> = ({
                 </div>
 
                 {filteredRegistry.length === 0 && (
-                  <div className="p-12 text-center text-slate-400 space-y-2">
-                    <Package className="w-10 h-10 mx-auto text-slate-300" />
+                  <div className="p-8 text-center text-slate-400 space-y-1.5">
+                    <Package className="w-8 h-8 mx-auto text-slate-300" />
                     <p className="font-bold text-slate-700 text-xs">No registered loose packets found</p>
-                    <p className="text-[11px] text-slate-500">
+                    <p className="text-[10.5px] text-slate-500">
                       Switch to the Scale & Measure tab to weigh and register loose packet barcode stickers.
                     </p>
                   </div>
@@ -930,32 +932,32 @@ export const LooseWeighingModal: React.FC<LooseWeighingModalProps> = ({
           {/* PRINT PROMPT MODAL ("Print Now" vs "Print Later") */}
           {showPrintPrompt && (
             <div className="fixed inset-0 z-60 bg-slate-950/80 backdrop-blur-xs flex items-center justify-center p-4">
-              <div className="bg-white rounded-2xl max-w-sm w-full p-6 shadow-2xl border border-slate-200 text-center space-y-4 animate-fadeIn">
-                <div className="w-12 h-12 rounded-full bg-emerald-100 text-emerald-700 flex items-center justify-center mx-auto">
-                  <CheckCircle2 className="w-7 h-7" />
+              <div className="bg-white rounded-2xl max-w-sm w-full p-5 shadow-2xl border border-slate-200 text-center space-y-3 animate-fadeIn">
+                <div className="w-10 h-10 rounded-full bg-emerald-100 text-emerald-700 flex items-center justify-center mx-auto">
+                  <CheckCircle2 className="w-6 h-6" />
                 </div>
                 <div>
-                  <h4 className="font-extrabold text-base text-slate-900">Package Saved Successfully!</h4>
-                  <p className="text-xs text-slate-500 mt-1">
+                  <h4 className="font-extrabold text-sm text-slate-900">Package Saved Successfully!</h4>
+                  <p className="text-[11px] text-slate-500 mt-1">
                     Unique Code: <strong className="font-mono-code text-slate-800">{pendingSavedPacket?.uniqueBarcode}</strong>
                   </p>
-                  <p className="text-xs text-slate-600 mt-2">
+                  <p className="text-[11px] text-slate-600 mt-1.5">
                     Would you like to send this barcode sticker to the printer now or print later from the registry?
                   </p>
                 </div>
 
-                <div className="grid grid-cols-2 gap-2 pt-2">
+                <div className="grid grid-cols-2 gap-2 pt-1">
                   <button
                     type="button"
                     onClick={() => handlePrintChoice('later')}
-                    className="py-2.5 px-3 bg-slate-100 hover:bg-slate-200 text-slate-700 font-bold text-xs rounded-xl transition-colors"
+                    className="py-2 px-3 bg-slate-100 hover:bg-slate-200 text-slate-700 font-bold text-xs rounded-lg transition-colors"
                   >
                     Print Later
                   </button>
                   <button
                     type="button"
                     onClick={() => handlePrintChoice('now')}
-                    className="py-2.5 px-3 bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-xs rounded-xl shadow transition-all flex items-center justify-center gap-1.5"
+                    className="py-2 px-3 bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-xs rounded-lg shadow transition-all flex items-center justify-center gap-1.5"
                   >
                     <Printer className="w-3.5 h-3.5" />
                     <span>Print Now</span>
@@ -966,14 +968,14 @@ export const LooseWeighingModal: React.FC<LooseWeighingModalProps> = ({
           )}
 
           {/* Footer Info */}
-          <div className="print:hidden px-6 py-2.5 bg-slate-100 border-t border-slate-200 flex items-center justify-between text-[11px] text-slate-500">
+          <div className="print:hidden px-4 py-1.5 bg-slate-100 border-t border-slate-200 flex items-center justify-between text-[10px] text-slate-500 shrink-0">
             <span className="flex items-center gap-1 font-medium text-slate-700">
-              <Info className="w-3.5 h-3.5 text-slate-500" />
+              <Info className="w-3 h-3 text-slate-500 shrink-0" />
               Click SAVE & Proceed to store packets. Print individually or select multiple items for batch printing!
             </span>
             <button
               onClick={onClose}
-              className="px-4 py-1.5 rounded-lg bg-slate-200 hover:bg-slate-300 text-slate-700 font-bold"
+              className="px-3 py-1 rounded-md bg-slate-200 hover:bg-slate-300 text-slate-700 font-bold text-[11px]"
             >
               Close
             </button>

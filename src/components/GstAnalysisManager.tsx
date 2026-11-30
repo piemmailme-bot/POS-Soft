@@ -33,6 +33,7 @@ import {
 } from '../types';
 import { exportGstAnalysisToCsv, GstSlabSummaryExportRow } from '../utils/csvExporter';
 import { getIstDateStr, getIstMonthRange } from '../utils/dateUtils';
+import { CashDrawerBalanceBanner, useCashDrawerGuard } from './CashDrawerGuardContext';
 
 interface GstAnalysisManagerProps {
   products: Product[];
@@ -72,6 +73,7 @@ export const GstAnalysisManager: React.FC<GstAnalysisManagerProps> = ({
   onAddGstPayment,
   onDeleteGstPayment,
 }) => {
+  const { confirmCashPayment } = useCashDrawerGuard();
   const todayStr = getIstDateStr();
   const thisMonthStartStr = `${todayStr.slice(0, 7)}-01`;
 
@@ -693,6 +695,16 @@ export const GstAnalysisManager: React.FC<GstAnalysisManagerProps> = ({
     if (total <= 0) {
       setPaymentError('Please enter a valid GST amount paid to Government greater than ₹0.');
       return;
+    }
+
+    if (paymentSource === 'CASH') {
+      const okDrawer = await confirmCashPayment({
+        amount: total,
+        date: paymentDate || todayStr,
+        purpose: `Govt GST tax payment (${challanRef.trim() || returnPeriod || 'GSTR-3B'})`,
+        payee: 'GST Govt Tax Challan (PMT-06)',
+      });
+      if (!okDrawer) return;
     }
 
     setIsSavingPayment(true);
@@ -2027,6 +2039,17 @@ export const GstAnalysisManager: React.FC<GstAnalysisManagerProps> = ({
                   />
                 </div>
               </div>
+
+              {paymentSource === 'CASH' && (
+                <CashDrawerBalanceBanner
+                  amount={r2(
+                    Math.max(0, Number(cgstInput) || 0) +
+                      Math.max(0, Number(sgstInput) || 0) +
+                      Math.max(0, Number(feeInput) || 0)
+                  )}
+                  date={paymentDate || todayStr}
+                />
+              )}
 
               <div className="flex items-center justify-end gap-2 pt-3 border-t border-slate-200">
                 <button

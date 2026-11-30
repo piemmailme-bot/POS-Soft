@@ -39,6 +39,7 @@ import {
 } from '../utils/supplierLedger';
 import { SupplierFormModal, SupplierSaveResult } from './SupplierFormModal';
 import { getIstDateStr } from '../utils/dateUtils';
+import { CashDrawerBalanceBanner, useCashDrawerGuard } from './CashDrawerGuardContext';
 
 interface SupplierMasterManagerProps {
   suppliers: PartyAccount[];
@@ -73,6 +74,7 @@ export const SupplierMasterManager: React.FC<SupplierMasterManagerProps> = ({
   onAddAccountVoucher,
   onRefreshData,
 }) => {
+  const { confirmCashPayment } = useCashDrawerGuard();
   const [searchQuery, setSearchQuery] = useState('');
   const [categoryFilter, setCategoryFilter] = useState<'ALL' | SupplierCategory>('ALL');
   const [statusFilter, setStatusFilter] = useState<'ALL' | 'ACTIVE' | 'INACTIVE'>('ALL');
@@ -262,6 +264,17 @@ export const SupplierMasterManager: React.FC<SupplierMasterManagerProps> = ({
       showToast('Please enter a valid payment / advance amount greater than ₹0.', true);
       return;
     }
+
+    if (payMode === 'CASH') {
+      const okDrawer = await confirmCashPayment({
+        amount: amt,
+        date: payDate,
+        purpose: `Cash payment / advance to supplier ${selectedSummary.supplier.name}`,
+        payee: selectedSummary.supplier.name,
+      });
+      if (!okDrawer) return;
+    }
+
     setIsPaying(true);
     try {
       const sup = selectedSummary.supplier;
@@ -766,7 +779,7 @@ export const SupplierMasterManager: React.FC<SupplierMasterManagerProps> = ({
             if (entries?.cashAmount) parts.push(`Cash Advance ${fmtCurrency(entries.cashAmount)}`);
             if (entries?.bankAmount) parts.push(`Bank Advance ${fmtCurrency(entries.bankAmount)}`);
             if (entries?.commissionAmount)
-              parts.push(`Commission ${fmtCurrency(entries.commissionAmount)}`);
+              parts.push(`Commission Added to Advance ${fmtCurrency(entries.commissionAmount)}`);
             showToast(
               parts.length > 0
                 ? `Updated "${saved.name}" (${saved.supplierCode}) & posted ${parts.join(', ')} to Supplier Ledger & Balance Sheet.`
@@ -979,6 +992,13 @@ export const SupplierMasterManager: React.FC<SupplierMasterManagerProps> = ({
                       />
                     </div>
                   </div>
+
+                  {payMode === 'CASH' && (
+                    <CashDrawerBalanceBanner
+                      amount={Math.max(0, Number(payAmount || 0))}
+                      date={payDate}
+                    />
+                  )}
 
                   <div className="flex items-center justify-end gap-2">
                     <button
