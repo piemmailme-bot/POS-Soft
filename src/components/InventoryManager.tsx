@@ -641,9 +641,9 @@ export const InventoryManager: React.FC<InventoryManagerProps> = ({
                   className="px-2 py-1 text-[11px] font-semibold bg-white border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-teal-500 text-slate-700"
                 >
                   <option value="ALL">All Types ({purchaseTransactions.length})</option>
-                  <option value="NEW_PRODUCT">New Product</option>
-                  <option value="FILL_EXISTING">Fill Existing</option>
-                  <option value="QUICK_RESTOCK">Quick Restock</option>
+                  <option value="NEW_PRODUCT">Added (New Product)</option>
+                  <option value="FILL_EXISTING">Refill (Existing Product)</option>
+                  <option value="QUICK_RESTOCK">Quick Refill</option>
                 </select>
 
                 <button
@@ -884,15 +884,9 @@ export const InventoryManager: React.FC<InventoryManagerProps> = ({
                     const badgeClass =
                       tx.entryType === 'NEW_PRODUCT'
                         ? 'bg-emerald-100 text-emerald-800 border-emerald-200'
-                        : tx.entryType === 'QUICK_RESTOCK'
-                        ? 'bg-amber-100 text-amber-800 border-amber-200'
                         : 'bg-teal-100 text-teal-800 border-teal-200';
                     const typeLabel =
-                      tx.entryType === 'NEW_PRODUCT'
-                        ? 'NEW'
-                        : tx.entryType === 'QUICK_RESTOCK'
-                        ? 'RESTOCK'
-                        : 'FILL';
+                      tx.entryType === 'NEW_PRODUCT' ? 'Added' : 'Refill';
 
                     return (
                       <tr key={tx.id} className="hover:bg-slate-50/80 transition-colors">

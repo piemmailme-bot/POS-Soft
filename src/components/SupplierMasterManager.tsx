@@ -181,6 +181,14 @@ export const SupplierMasterManager: React.FC<SupplierMasterManagerProps> = ({
     [supplierSummaries, selectedSupplierId]
   );
 
+  const editingSupplierSummary = useMemo(
+    () =>
+      editingSupplier
+        ? supplierSummaries.find((s) => s.supplier.id === editingSupplier.id) || null
+        : null,
+    [supplierSummaries, editingSupplier]
+  );
+
   const filteredHistory = useMemo(() => {
     if (!selectedSummary) return [];
     if (historyFilter === 'ALL') return selectedSummary.history;
@@ -749,13 +757,26 @@ export const SupplierMasterManager: React.FC<SupplierMasterManagerProps> = ({
         }}
         existingSuppliers={suppliers}
         supplierToEdit={editingSupplier}
+        supplierLedgerSummary={editingSupplierSummary}
         onSaveSupplier={onSaveSupplier}
-        onSavedCallback={(saved) => {
-          showToast(
-            editingSupplier
-              ? `Updated supplier "${saved.name}" (${saved.supplierCode}).`
-              : `Registered new supplier "${saved.name}" with ID ${saved.supplierCode}.`
-          );
+        onAddAccountVoucher={onAddAccountVoucher}
+        onSavedCallback={(saved, entries) => {
+          if (editingSupplier) {
+            const parts: string[] = [];
+            if (entries?.cashAmount) parts.push(`Cash Advance ${fmtCurrency(entries.cashAmount)}`);
+            if (entries?.bankAmount) parts.push(`Bank Advance ${fmtCurrency(entries.bankAmount)}`);
+            if (entries?.commissionAmount)
+              parts.push(`Commission ${fmtCurrency(entries.commissionAmount)}`);
+            showToast(
+              parts.length > 0
+                ? `Updated "${saved.name}" (${saved.supplierCode}) & posted ${parts.join(', ')} to Supplier Ledger & Balance Sheet.`
+                : `Updated supplier "${saved.name}" (${saved.supplierCode}).`
+            );
+          } else {
+            showToast(
+              `Registered new supplier "${saved.name}" with ID ${saved.supplierCode}.`
+            );
+          }
         }}
       />
 

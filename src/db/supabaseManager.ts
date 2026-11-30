@@ -3626,6 +3626,7 @@ function normalizeAccountVoucher(
     'CONTRA_CASH_TO_BANK',
     'CONTRA_BANK_TO_CASH',
     'SUPPLIER_PAYMENT',
+    'SUPPLIER_COMMISSION',
     'MEMBER_RECEIPT',
   ];
   const voucherType: AccountLedgerVoucher['voucherType'] =
@@ -3637,6 +3638,7 @@ function normalizeAccountVoucher(
     CONTRA_CASH_TO_BANK: 'CTR',
     CONTRA_BANK_TO_CASH: 'CTR',
     SUPPLIER_PAYMENT: 'PAY',
+    SUPPLIER_COMMISSION: 'COM',
     MEMBER_RECEIPT: 'RCT',
   };
   const defaultHeadMap: Record<AccountLedgerVoucher['voucherType'], string> = {
@@ -3645,6 +3647,7 @@ function normalizeAccountVoucher(
     CONTRA_CASH_TO_BANK: 'Cash Deposited to Bank A/c',
     CONTRA_BANK_TO_CASH: 'Cash Withdrawn from Bank A/c',
     SUPPLIER_PAYMENT: 'Supplier Payment (Sundry Creditors)',
+    SUPPLIER_COMMISSION: 'Company Commission Received (Supplier Ledger)',
     MEMBER_RECEIPT: 'Member Credit Recovery (Sundry Debtors)',
   };
   const amount = Math.max(0, Number(raw.amount || 0));
@@ -3808,6 +3811,7 @@ export async function addAccountVoucher(
           CONTRA_CASH_TO_BANK: 'Contra (Cash to Bank)',
           CONTRA_BANK_TO_CASH: 'Contra (Bank to Cash)',
           SUPPLIER_PAYMENT: 'Supplier Payment',
+          SUPPLIER_COMMISSION: 'Supplier Commission',
           MEMBER_RECEIPT: 'Member Receipt',
         };
         const summary = `${voucher.voucherNo} | ${typeLabelMap[voucher.voucherType]}: ${voucher.ledgerHead} | ₹${voucher.amount.toFixed(2)} via ${voucher.paymentMode}${voucher.payeeOrPayer ? ` (${voucher.payeeOrPayer})` : ''}`;
@@ -4150,6 +4154,12 @@ export async function upsertPartyAccount(
 
   if (normalized.partyType === 'SUPPLIER') {
     const existingRecord = memoryStore.partyAccounts.find((p) => p.id === normalized.id);
+    if (existingRecord && existingRecord.partyType === 'SUPPLIER') {
+      // Lock Opening Ledger Balance once a supplier record exists; adjustments must go via Cash/Bank/Commission vouchers
+      normalized.openingBalance = Number(existingRecord.openingBalance ?? 0);
+      normalized.openingBalanceType =
+        existingRecord.openingBalanceType === 'ADVANCE' ? 'ADVANCE' : 'PAYABLE';
+    }
     if (!normalized.supplierCode) {
       normalized.supplierCode =
         existingRecord?.supplierCode || generateNextSupplierCode(memoryStore.partyAccounts);
@@ -4226,7 +4236,7 @@ export async function deletePartyAccount(id: string): Promise<boolean> {
     );
     const hasPayment = memoryStore.accountVouchers.some(
       (v) =>
-        v.voucherType === 'SUPPLIER_PAYMENT' &&
+        (v.voucherType === 'SUPPLIER_PAYMENT' || v.voucherType === 'SUPPLIER_COMMISSION') &&
         (v.partyId === id ||
           (!v.partyId && v.payeeOrPayer && normalizeNameKey(v.payeeOrPayer) === targetNameKey))
     );

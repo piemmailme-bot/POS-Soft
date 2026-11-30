@@ -347,6 +347,7 @@ export type AccountVoucherType =
   | 'CONTRA_CASH_TO_BANK'
   | 'CONTRA_BANK_TO_CASH'
   | 'SUPPLIER_PAYMENT'
+  | 'SUPPLIER_COMMISSION'
   | 'MEMBER_RECEIPT';
 
 export interface AccountLedgerVoucher {

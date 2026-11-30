@@ -1091,9 +1091,9 @@ export const PurchaseSummaryManager: React.FC<PurchaseSummaryManagerProps> = ({
               className="px-3 py-1.5 text-xs font-bold bg-white border border-slate-300 rounded-xl text-slate-700 outline-none focus:ring-2 focus:ring-teal-500"
             >
               <option value="ALL">All Types ({purchaseTransactions.length})</option>
-              <option value="NEW_PRODUCT">New Product Additions</option>
-              <option value="FILL_EXISTING">Fill Existing Stock</option>
-              <option value="QUICK_RESTOCK">Quick Stock Restocks</option>
+              <option value="NEW_PRODUCT">Added (New Products)</option>
+              <option value="FILL_EXISTING">Refill (Existing Stock)</option>
+              <option value="QUICK_RESTOCK">Quick Refill</option>
             </select>
           </div>
 
@@ -1129,15 +1129,9 @@ export const PurchaseSummaryManager: React.FC<PurchaseSummaryManagerProps> = ({
                     const badgeClass =
                       tx.entryType === 'NEW_PRODUCT'
                         ? 'bg-emerald-100 text-emerald-800 border-emerald-200'
-                        : tx.entryType === 'QUICK_RESTOCK'
-                        ? 'bg-amber-100 text-amber-800 border-amber-200'
                         : 'bg-teal-100 text-teal-800 border-teal-200';
                     const typeLabel =
-                      tx.entryType === 'NEW_PRODUCT'
-                        ? 'NEW PRODUCT'
-                        : tx.entryType === 'QUICK_RESTOCK'
-                        ? 'QUICK RESTOCK'
-                        : 'FILL EXISTING';
+                      tx.entryType === 'NEW_PRODUCT' ? 'Added' : 'Refill';
 
                     return (
                       <tr key={tx.id} className="hover:bg-slate-50/80 transition-colors">

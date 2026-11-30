@@ -260,7 +260,7 @@ export function computeSupplierLedger(
 
   const payments = accountVouchers.filter(
     (v) =>
-      v.voucherType === 'SUPPLIER_PAYMENT' &&
+      (v.voucherType === 'SUPPLIER_PAYMENT' || v.voucherType === 'SUPPLIER_COMMISSION') &&
       matchesSupplierIdOrName(supplier, v.partyId, v.payeeOrPayer)
   );
 
@@ -349,17 +349,31 @@ export function computeSupplierLedger(
   }
 
   let voucherPayments = 0;
+  let voucherCommissions = 0;
   for (const v of payments) {
     const amt = r2(Number(v.amount || 0));
     if (amt <= 0) continue;
-    voucherPayments = r2(voucherPayments + amt);
+    const isCommission = v.voucherType === 'SUPPLIER_COMMISSION';
+    if (isCommission) {
+      voucherCommissions = r2(voucherCommissions + amt);
+      totalCommission = r2(totalCommission + amt);
+    } else {
+      voucherPayments = r2(voucherPayments + amt);
+    }
     rawEntries.push({
       id: `pay-${v.id}`,
       date: String(v.voucherDate || ''),
       refNo: v.voucherNo || v.id,
       type: 'PAYMENT',
-      particulars: v.narration || v.ledgerHead || 'Supplier Payment / Advance',
-      paymentMode: v.paymentMode === 'CASH' ? 'Cash' : 'Bank / UPI',
+      particulars:
+        v.narration ||
+        v.ledgerHead ||
+        (isCommission ? 'Supplier Commission Adjusted' : 'Supplier Payment / Advance'),
+      paymentMode: isCommission
+        ? 'Commission'
+        : v.paymentMode === 'CASH'
+        ? 'Cash'
+        : 'Bank / UPI',
       billCredit: 0,
       paidDebit: amt,
     });
@@ -406,7 +420,12 @@ export function computeSupplierLedger(
   const totalPayments = r2(immediatePaidPurchases + voucherPayments);
   const netPurchasesPayable = r2(Math.max(0, totalPurchases - totalBillDeductedCommission));
   const netPosition = r2(
-    openingPayable + netPurchasesPayable - openingAdvance - totalPayments - purchaseReturnsLedger
+    openingPayable +
+      netPurchasesPayable -
+      openingAdvance -
+      totalPayments -
+      voucherCommissions -
+      purchaseReturnsLedger
   );
   const outstandingBalance = netPosition > 0 ? netPosition : 0;
   const availableAdvance = netPosition < 0 ? r2(Math.abs(netPosition)) : 0;

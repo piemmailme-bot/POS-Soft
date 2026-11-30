@@ -253,12 +253,7 @@ export function exportPurchaseTransactionsToCsv(
   ].join(',');
 
   const rows = transactions.map((tx) => {
-    const typeLabel =
-      tx.entryType === 'NEW_PRODUCT'
-        ? 'New Product Addition'
-        : tx.entryType === 'QUICK_RESTOCK'
-        ? 'Quick Stock Restock'
-        : 'Fill Existing Product';
+    const typeLabel = tx.entryType === 'NEW_PRODUCT' ? 'Added' : 'Refill';
     const paymentModeLabel =
       tx.paymentStatus === 'CASH'
         ? 'Cash'
@@ -396,6 +391,10 @@ export interface BalanceSheetExportData {
   openingCapitalFund: number;
   closingCapitalFund: number;
   sundryCreditors: number;
+  supplierAdvancesAsset?: number;
+  supplierPaidCash?: number;
+  supplierPaidBank?: number;
+  supplierCommissionLedger?: number;
   netCgstPayable: number;
   netSgstPayable: number;
   netGstPayable: number;
@@ -468,6 +467,11 @@ export function exportBalanceSheetToCsv(data: BalanceSheetExportData): void {
     `To Opening Balance b/d,${data.openingCashFloat.toFixed(2)},${data.openingBankBalance.toFixed(2)},By Stock Purchases Paid,${data.purchasePaidCash.toFixed(2)},${data.purchasePaidBank.toFixed(2)}`,
     `To Cash Sales Collections,${data.cashSales.toFixed(2)},0.00,By Operating Expenses (Salary/Rent/Misc),${data.expenseCash.toFixed(2)},${data.expenseBank.toFixed(2)}`,
     `To UPI / Bank Sales Collections,0.00,${data.upiSales.toFixed(2)},By Govt GST Challans PMT-06 (CGST ${data.govtCgstPaidTotal.toFixed(2)} + SGST ${data.govtSgstPaidTotal.toFixed(2)}),${data.govtPaidCash.toFixed(2)},${data.govtPaidBank.toFixed(2)}`,
+    ...((data.supplierPaidCash || 0) > 0 || (data.supplierPaidBank || 0) > 0
+      ? [
+          `,, ,By Supplier Advance Filling / Credit Settlements,${(data.supplierPaidCash || 0).toFixed(2)},${(data.supplierPaidBank || 0).toFixed(2)}`,
+        ]
+      : []),
     `To Other Income Receipts,${data.otherIncomeCash.toFixed(2)},${data.otherIncomeBank.toFixed(2)},By Closing Balance c/d,${data.cashInHand.toFixed(2)},${data.bankUpiBalance.toFixed(2)}`,
     `TOTAL RECEIPTS,${cashReceiptsTotal.toFixed(2)},${bankReceiptsTotal.toFixed(2)},TOTAL PAYMENTS & CLOSING,${cashReceiptsTotal.toFixed(2)},${bankReceiptsTotal.toFixed(2)}`,
     '',
@@ -476,6 +480,11 @@ export function exportBalanceSheetToCsv(data: BalanceSheetExportData): void {
     `Opening Capital Fund,${data.openingCapitalFund.toFixed(2)},Closing Stock-in-Trade (Cost Excl. GST),${data.closingStockBase.toFixed(2)}`,
     `${data.netProfit >= 0 ? 'Add: Net Profit (from P&L A/c)' : 'Less: Net Loss (from P&L A/c)'},${data.netProfit.toFixed(2)},Cash in Hand (Closing Balance),${data.cashInHand.toFixed(2)}`,
     `Closing Capital Fund (Subtotal),${data.closingCapitalFund.toFixed(2)},Bank / UPI Balance (Closing Balance),${data.bankUpiBalance.toFixed(2)}`,
+    ...((data.supplierAdvancesAsset || 0) > 0
+      ? [
+          `,,Advances to Suppliers (Prepaid & Commission),${(data.supplierAdvancesAsset || 0).toFixed(2)}`,
+        ]
+      : []),
     `Sundry Creditors (Stock Purchase Payables),${data.sundryCreditors.toFixed(2)},CGST Input Tax Credit (ITC) Receivable (Central Tax),${data.cgstItcReceivable.toFixed(2)}`,
     `CGST Payable to Govt (Central Tax),${data.netCgstPayable.toFixed(2)},SGST Input Tax Credit (ITC) Receivable (State Tax),${data.sgstItcReceivable.toFixed(2)}`,
     `SGST Payable to Govt (State Tax),${data.netSgstPayable.toFixed(2)},(Memo: Closing Stock Incl. GST),${data.closingStockInclGst.toFixed(2)}`,

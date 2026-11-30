@@ -334,6 +334,7 @@ export const BalanceSheetManager: React.FC<BalanceSheetManagerProps> = ({
     if (type === 'OTHER_INCOME') return 'INC';
     if (type === 'CONTRA_CASH_TO_BANK' || type === 'CONTRA_BANK_TO_CASH') return 'CNT';
     if (type === 'SUPPLIER_PAYMENT') return 'SUP';
+    if (type === 'SUPPLIER_COMMISSION') return 'COM';
     if (type === 'MEMBER_RECEIPT') return 'MEM';
     return 'EXP';
   };
@@ -343,6 +344,7 @@ export const BalanceSheetManager: React.FC<BalanceSheetManagerProps> = ({
     if (type === 'CONTRA_CASH_TO_BANK') return 'Contra: Cash Deposited to Bank A/c';
     if (type === 'CONTRA_BANK_TO_CASH') return 'Contra: Cash Withdrawn from Bank A/c';
     if (type === 'SUPPLIER_PAYMENT') return 'Sundry Creditors (Supplier Payment)';
+    if (type === 'SUPPLIER_COMMISSION') return 'Company Commission Received (Supplier Ledger)';
     if (type === 'MEMBER_RECEIPT') return 'Sundry Debtors (Member Credit Receipt)';
     return EXPENSE_LEDGER_PRESETS[0];
   };
@@ -793,7 +795,7 @@ export const BalanceSheetManager: React.FC<BalanceSheetManagerProps> = ({
       vouchersSrc.forEach((v) => {
         const amt = r2(Number(v.amount || 0));
         if (amt <= 0) return;
-        if (v.voucherType === 'SUPPLIER_PAYMENT') {
+        if (v.voucherType === 'SUPPLIER_PAYMENT' || v.voucherType === 'SUPPLIER_COMMISSION') {
           const matchedId =
             (v.partyId && supplierIdSet.has(v.partyId) ? v.partyId : undefined) ||
             (v.payeeOrPayer ? supplierNameMap.get(v.payeeOrPayer.trim().toLowerCase()) : undefined);
@@ -1094,6 +1096,7 @@ export const BalanceSheetManager: React.FC<BalanceSheetManagerProps> = ({
     let contraBankToCash = 0;
     let supplierPaidCash = 0;
     let supplierPaidBank = 0;
+    let supplierCommissionLedger = 0;
     let memberReceivedCash = 0;
     let memberReceivedBank = 0;
     let expenseCount = 0;
@@ -1119,6 +1122,12 @@ export const BalanceSheetManager: React.FC<BalanceSheetManagerProps> = ({
       } else if (v.voucherType === 'SUPPLIER_PAYMENT') {
         if (v.paymentMode === 'BANK_UPI') supplierPaidBank = r2(supplierPaidBank + amt);
         else supplierPaidCash = r2(supplierPaidCash + amt);
+      } else if (v.voucherType === 'SUPPLIER_COMMISSION') {
+        // Double-entry: Dr Supplier Ledger (reduces Creditors / increases Supplier Advances), Cr Commission Income (P&L)
+        otherIncomeCount += 1;
+        totalOtherIncome = r2(totalOtherIncome + amt);
+        supplierCommissionLedger = r2(supplierCommissionLedger + amt);
+        incomeByHeadMap.set(head, r2((incomeByHeadMap.get(head) || 0) + amt));
       } else if (v.voucherType === 'MEMBER_RECEIPT') {
         if (v.paymentMode === 'BANK_UPI') memberReceivedBank = r2(memberReceivedBank + amt);
         else memberReceivedCash = r2(memberReceivedCash + amt);
@@ -1304,6 +1313,7 @@ export const BalanceSheetManager: React.FC<BalanceSheetManagerProps> = ({
         openingSupplierAdvances +
         creditPurchasesInclGst -
         supplierPaymentsTotal -
+        supplierCommissionLedger -
         purchaseReturnCreditLedger
     );
     const sundryCreditors = rawCreditors > 0 ? rawCreditors : 0;
@@ -1541,6 +1551,8 @@ export const BalanceSheetManager: React.FC<BalanceSheetManagerProps> = ({
       contraBankToCash,
       supplierPaidCash,
       supplierPaidBank,
+      supplierPaymentsTotal,
+      supplierCommissionLedger,
       memberReceivedCash,
       memberReceivedBank,
       salesReturnCash,
@@ -1559,6 +1571,7 @@ export const BalanceSheetManager: React.FC<BalanceSheetManagerProps> = ({
       closingFixedAssetsNet,
       openingDebtors,
       openingCreditors,
+      openingSupplierAdvances,
       openingCgstItc,
       openingSgstItc,
       availableInputCgst,
@@ -1682,6 +1695,9 @@ export const BalanceSheetManager: React.FC<BalanceSheetManagerProps> = ({
           cashAmt: amt,
           bankAmt: 0,
         });
+      } else if (v.voucherType === 'SUPPLIER_COMMISSION') {
+        // Non-cash ledger commission adjustment (Dr Supplier A/c, Cr Commission Income) — does not move Cash/Bank
+        return;
       } else {
         entries.push({
           id: `vch-${v.id}`,
@@ -1896,6 +1912,10 @@ export const BalanceSheetManager: React.FC<BalanceSheetManagerProps> = ({
       openingCapitalFund: accounts.openingCapitalFund,
       closingCapitalFund: accounts.closingCapitalFund,
       sundryCreditors: accounts.sundryCreditors,
+      supplierAdvancesAsset: accounts.supplierAdvancesAsset,
+      supplierPaidCash: accounts.supplierPaidCash,
+      supplierPaidBank: accounts.supplierPaidBank,
+      supplierCommissionLedger: accounts.supplierCommissionLedger,
       netCgstPayable: accounts.netCgstPayable,
       netSgstPayable: accounts.netSgstPayable,
       netGstPayable: accounts.netGstPayable,
@@ -3018,8 +3038,12 @@ export const BalanceSheetManager: React.FC<BalanceSheetManagerProps> = ({
                     {(accounts.supplierPaidCash > 0 || accounts.supplierPaidBank > 0) && (
                       <tr>
                         <td className="px-4 py-3 font-sans">
-                          <div className="font-semibold text-slate-900">By Supplier Credit Settlements</div>
-                          <div className="text-[11px] text-slate-500">Payments to Sundry Creditors</div>
+                          <div className="font-semibold text-slate-900">
+                            By Supplier Advance Filling / Credit Settlements
+                          </div>
+                          <div className="text-[11px] text-slate-500">
+                            Cash &amp; Bank advance filling / payments to suppliers
+                          </div>
                         </td>
                         <td className="px-3 py-3 text-right font-bold text-rose-700">
                           ₹{fmt(accounts.supplierPaidCash)}
@@ -3212,6 +3236,12 @@ export const BalanceSheetManager: React.FC<BalanceSheetManagerProps> = ({
                       <div className="font-semibold text-slate-900">Opening Capital Fund</div>
                       <div className="text-xs text-slate-500 font-mono-code tabular-nums">
                         Cash Float ₹{openingCashFloat.toFixed(2)} + Bank ₹{openingBankBalance.toFixed(2)} + Opening Stock ₹{accounts.openingStockBase.toFixed(2)}
+                        {accounts.openingSupplierAdvances > 0
+                          ? ` + Op. Supplier Advances ₹${accounts.openingSupplierAdvances.toFixed(2)}`
+                          : ''}
+                        {accounts.openingCreditors > 0
+                          ? ` − Op. Creditors ₹${accounts.openingCreditors.toFixed(2)}`
+                          : ''}
                         {(accounts.openingCgstItc > 0 || accounts.openingSgstItc > 0)
                           ? ` + Op. CGST ITC ₹${accounts.openingCgstItc.toFixed(2)} + Op. SGST ITC ₹${accounts.openingSgstItc.toFixed(2)}`
                           : ''}
@@ -3271,8 +3301,14 @@ export const BalanceSheetManager: React.FC<BalanceSheetManagerProps> = ({
                       </div>
                       <div className="text-xs text-slate-500 font-mono-code tabular-nums">
                         {purchaseSettlementMode === 'CREDIT'
-                          ? `Unpaid stock supplier bills (Base ₹${accounts.purchaseBase.toFixed(2)} + CGST ₹${accounts.inputCgst.toFixed(2)} + SGST ₹${accounts.inputSgst.toFixed(2)})`
-                          : `Settled in full via ${purchaseSettlementMode === 'CASH' ? 'Cash Drawer' : 'Bank / UPI'}`}
+                          ? `Credit Bills (Base ₹${accounts.purchaseBase.toFixed(2)} + GST ₹${accounts.inputGst.toFixed(2)})`
+                          : `Purchases settled via ${purchaseSettlementMode === 'CASH' ? 'Cash Drawer' : 'Bank / UPI'}`}
+                        {accounts.supplierPaymentsTotal > 0
+                          ? ` − Advance/Paid ₹${accounts.supplierPaymentsTotal.toFixed(2)}`
+                          : ''}
+                        {accounts.supplierCommissionLedger > 0
+                          ? ` − Commission ₹${accounts.supplierCommissionLedger.toFixed(2)}`
+                          : ''}
                       </div>
                     </div>
                     <div className="font-mono-code tabular-nums font-bold text-slate-900 shrink-0">
@@ -3385,16 +3421,31 @@ export const BalanceSheetManager: React.FC<BalanceSheetManagerProps> = ({
                   )}
 
                   {accounts.supplierAdvancesAsset > 0 && (
-                    <div className="px-6 py-3 flex items-center justify-between gap-4">
+                    <div className="px-6 py-3 flex items-center justify-between gap-4 bg-teal-50/30">
                       <div>
                         <div className="font-semibold text-slate-900">
-                          Advances to Suppliers
+                          Advances to Suppliers (Prepaid Ledger &amp; Commission)
                         </div>
                         <div className="text-xs text-slate-500 font-mono-code tabular-nums">
-                          Net advance balance with stock suppliers
+                          {[
+                            accounts.openingSupplierAdvances > 0
+                              ? `Opening Adv ₹${accounts.openingSupplierAdvances.toFixed(2)}`
+                              : '',
+                            accounts.supplierPaidCash > 0
+                              ? `Cash Adv Fill ₹${accounts.supplierPaidCash.toFixed(2)}`
+                              : '',
+                            accounts.supplierPaidBank > 0
+                              ? `Bank Adv Fill ₹${accounts.supplierPaidBank.toFixed(2)}`
+                              : '',
+                            accounts.supplierCommissionLedger > 0
+                              ? `Commission ₹${accounts.supplierCommissionLedger.toFixed(2)}`
+                              : '',
+                          ]
+                            .filter(Boolean)
+                            .join(' + ') || 'Net advance balance with stock suppliers'}
                         </div>
                       </div>
-                      <div className="font-mono-code tabular-nums font-bold text-slate-900 shrink-0">
+                      <div className="font-mono-code tabular-nums font-bold text-teal-800 shrink-0">
                         ₹{fmt(accounts.supplierAdvancesAsset)}
                       </div>
                     </div>
@@ -3680,25 +3731,42 @@ export const BalanceSheetManager: React.FC<BalanceSheetManagerProps> = ({
                       <td className="px-4 py-2.5">
                         <span
                           className={`px-2 py-0.5 rounded text-[10px] font-bold ${
-                            v.voucherType === 'OTHER_INCOME'
+                            v.voucherType === 'OTHER_INCOME' || v.voucherType === 'SUPPLIER_COMMISSION'
                               ? 'bg-emerald-100 text-emerald-800'
+                              : v.voucherType === 'SUPPLIER_PAYMENT'
+                              ? 'bg-amber-100 text-amber-800'
                               : 'bg-rose-100 text-rose-800'
                           }`}
                         >
-                          {v.voucherType === 'OTHER_INCOME' ? 'Other Income (Cr.)' : 'Expense (Dr.)'}
+                          {v.voucherType === 'OTHER_INCOME'
+                            ? 'Other Income (Cr.)'
+                            : v.voucherType === 'SUPPLIER_COMMISSION'
+                            ? 'Commission (Cr.)'
+                            : v.voucherType === 'SUPPLIER_PAYMENT'
+                            ? 'Supplier Payment'
+                            : 'Expense (Dr.)'}
                         </span>
                       </td>
                       <td className="px-4 py-2.5 font-bold text-slate-900">{v.ledgerHead}</td>
                       <td className="px-4 py-2.5 text-slate-700">{v.payeeOrPayer || '—'}</td>
                       <td className="px-4 py-2.5 font-semibold text-slate-700">
-                        {v.paymentMode === 'BANK_UPI' ? 'Bank / UPI' : 'Cash Drawer'}
+                        {v.voucherType === 'SUPPLIER_COMMISSION'
+                          ? 'Supplier Ledger'
+                          : v.paymentMode === 'BANK_UPI'
+                          ? 'Bank / UPI'
+                          : 'Cash Drawer'}
                       </td>
                       <td
                         className={`px-4 py-2.5 text-right font-mono-code font-extrabold ${
-                          v.voucherType === 'OTHER_INCOME' ? 'text-emerald-700' : 'text-rose-700'
+                          v.voucherType === 'OTHER_INCOME' || v.voucherType === 'SUPPLIER_COMMISSION'
+                            ? 'text-emerald-700'
+                            : 'text-rose-700'
                         }`}
                       >
-                        {v.voucherType === 'OTHER_INCOME' ? '+' : '-'}₹{fmt(v.amount)}
+                        {v.voucherType === 'OTHER_INCOME' || v.voucherType === 'SUPPLIER_COMMISSION'
+                          ? '+'
+                          : '-'}
+                        ₹{fmt(v.amount)}
                       </td>
                       <td className="px-4 py-2.5 text-slate-600">
                         <div>{v.narration || '—'}</div>
