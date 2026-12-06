@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import React, { Suspense, lazy, useState, useEffect, useRef, useCallback, useMemo } from 'react';
+import React, { Suspense, useState, useEffect, useRef, useCallback, useMemo } from 'react';
 import {
   CheckCircle2,
   AlertTriangle,
@@ -63,41 +63,42 @@ import { ResetPasswordModal } from './components/ResetPasswordModal';
 import { SplashScreen } from './components/SplashScreen';
 import { WindowLoadingOverlay } from './components/WindowLoadingOverlay';
 import { FillExistingOptions } from './components/FillExistingProductModal';
+import { lazyWithRetry } from './utils/chunkRecovery';
 
-const InventoryManager = lazy(() =>
+const InventoryManager = lazyWithRetry(() =>
   import('./components/InventoryManager').then((m) => ({ default: m.InventoryManager }))
 );
-const SupplierMasterManager = lazy(() =>
+const SupplierMasterManager = lazyWithRetry(() =>
   import('./components/SupplierMasterManager').then((m) => ({ default: m.SupplierMasterManager }))
 );
-const DayCashierSummary = lazy(() =>
+const DayCashierSummary = lazyWithRetry(() =>
   import('./components/DayCashierSummary').then((m) => ({ default: m.DayCashierSummary }))
 );
-const CashDrawerSummary = lazy(() =>
+const CashDrawerSummary = lazyWithRetry(() =>
   import('./components/CashDrawerSummary').then((m) => ({ default: m.CashDrawerSummary }))
 );
-const BarcodePrintModal = lazy(() =>
+const BarcodePrintModal = lazyWithRetry(() =>
   import('./components/BarcodePrintModal').then((m) => ({ default: m.BarcodePrintModal }))
 );
-const AdminControlPanel = lazy(() =>
+const AdminControlPanel = lazyWithRetry(() =>
   import('./components/AdminControlPanel').then((m) => ({ default: m.AdminControlPanel }))
 );
-const BackupModal = lazy(() =>
+const BackupModal = lazyWithRetry(() =>
   import('./components/BackupModal').then((m) => ({ default: m.BackupModal }))
 );
-const InvoiceManager = lazy(() =>
+const InvoiceManager = lazyWithRetry(() =>
   import('./components/InvoiceManager').then((m) => ({ default: m.InvoiceManager }))
 );
-const PurchaseSummaryManager = lazy(() =>
+const PurchaseSummaryManager = lazyWithRetry(() =>
   import('./components/PurchaseSummaryManager').then((m) => ({ default: m.PurchaseSummaryManager }))
 );
-const BalanceSheetManager = lazy(() =>
+const BalanceSheetManager = lazyWithRetry(() =>
   import('./components/BalanceSheetManager').then((m) => ({ default: m.BalanceSheetManager }))
 );
-const FixedAssetRegisterManager = lazy(() =>
+const FixedAssetRegisterManager = lazyWithRetry(() =>
   import('./components/FixedAssetRegisterManager').then((m) => ({ default: m.FixedAssetRegisterManager }))
 );
-const GstAnalysisManager = lazy(() =>
+const GstAnalysisManager = lazyWithRetry(() =>
   import('./components/GstAnalysisManager').then((m) => ({ default: m.GstAnalysisManager }))
 );
 import { BulkImportRowInput, BulkImportSummary } from './components/BulkExcelImportModal';
