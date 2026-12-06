@@ -1944,6 +1944,7 @@ export default function App() {
     previousStock: number;
     addedQuantity: number;
     newStock: number;
+    purchaseDate?: string;
     purchasePrice?: number;
     gstPercent?: number;
     batchNo?: string;
@@ -1960,7 +1961,16 @@ export default function App() {
     netPayableAmount?: number;
   }) => {
     const now = new Date();
-    const purchaseDate = getIstDateTimeStr(now);
+    const todayIst = getIstDateStr(now);
+    const timeIst = getIstTimeStr(now);
+    const rawDateInput = (params.purchaseDate || '').trim();
+    const resolvedDateOnly = /^\d{4}-\d{2}-\d{2}/.test(rawDateInput)
+      ? rawDateInput.slice(0, 10)
+      : todayIst;
+    const purchaseDate =
+      rawDateInput.length > 10 && /^\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}/.test(rawDateInput)
+        ? rawDateInput
+        : `${resolvedDateOnly} ${timeIst}`;
     const unitPriceWD = Number(
       params.purchasePrice !== undefined ? params.purchasePrice : params.product.costPrice || 0
     );
@@ -1980,7 +1990,7 @@ export default function App() {
       commissionAmount > 0 && commissionMode === 'DEDUCT_BILL'
         ? Number(Math.max(0, totalAmount - commissionAmount).toFixed(2))
         : totalAmount;
-    const dateStamp = getIstDateStr(now).replace(/-/g, '');
+    const dateStamp = resolvedDateOnly.replace(/-/g, '');
     const seq = String(purchaseTransactions.length + 1).padStart(4, '0');
 
     const tx: PurchaseTransaction = {
@@ -2021,7 +2031,12 @@ export default function App() {
         : 'SYSTEM ADMIN',
     };
 
-    setPurchaseTransactions((prev) => [tx, ...prev]);
+    setPurchaseTransactions((prev) =>
+      [tx, ...prev].sort((a, b) => {
+        const cmp = String(b.purchaseDate || '').localeCompare(String(a.purchaseDate || ''));
+        return cmp !== 0 ? cmp : String(b.id || '').localeCompare(String(a.id || ''));
+      })
+    );
 
     try {
       await authFetch('/api/purchases', {
@@ -2065,6 +2080,7 @@ export default function App() {
   const handleAddProduct = async (
     newProd: Omit<Product, 'id'>,
     purchaseMeta?: {
+      purchaseDate?: string;
       supplierId?: string;
       supplierName?: string;
       supplierInvoiceNo?: string;
@@ -2118,6 +2134,7 @@ export default function App() {
       previousStock: 0,
       addedQuantity: Number(finalSavedProduct.stock || 0),
       newStock: Number(finalSavedProduct.stock || 0),
+      purchaseDate: purchaseMeta?.purchaseDate,
       purchasePrice: finalSavedProduct.costPrice,
       gstPercent: finalSavedProduct.gstPercent ?? 0,
       batchNo: finalSavedProduct.batchNo,
@@ -2236,6 +2253,7 @@ export default function App() {
       previousStock,
       addedQuantity,
       newStock,
+      purchaseDate: options?.purchaseDate,
       purchasePrice: updatedProduct.costPrice,
       gstPercent: updatedProduct.gstPercent,
       batchNo: nextBatch,

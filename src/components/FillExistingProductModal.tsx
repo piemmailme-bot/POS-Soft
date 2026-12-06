@@ -12,6 +12,7 @@ import {
   Building2,
   Percent,
   Wallet,
+  Calendar,
 } from 'lucide-react';
 import {
   AccountLedgerVoucher,
@@ -24,10 +25,12 @@ import {
   ReturnNote,
 } from '../types';
 import { computeSupplierLedger } from '../utils/supplierLedger';
+import { getIstDateStr } from '../utils/dateUtils';
 import { SupplierFormModal, SupplierSaveResult } from './SupplierFormModal';
 import { CashDrawerBalanceBanner, useCashDrawerGuard } from './CashDrawerGuardContext';
 
 export interface FillExistingOptions {
+  purchaseDate?: string;
   purchasePrice?: number;
   weightedAverageCost?: number;
   gstPercent?: number;
@@ -84,9 +87,11 @@ export const FillExistingProductModal: React.FC<FillExistingProductModalProps> =
   onFillExistingProduct,
 }) => {
   const { confirmCashPayment } = useCashDrawerGuard();
+  const todayIst = getIstDateStr();
   const [selectedCategory, setSelectedCategory] = useState<string>('All Items');
   const [searchQuery, setSearchQuery] = useState<string>('');
   const [selectedProductId, setSelectedProductId] = useState<number | ''>('');
+  const [purchaseDate, setPurchaseDate] = useState<string>(todayIst);
   const [addedQuantity, setAddedQuantity] = useState<string>('');
   const [purchasePrice, setPurchasePrice] = useState<string>('');
   const [gstPercent, setGstPercent] = useState<string>('5');
@@ -163,6 +168,7 @@ export const FillExistingProductModal: React.FC<FillExistingProductModalProps> =
     initializedSessionKeyRef.current = sessionKey;
 
     setErrorMsg(null);
+    setPurchaseDate(getIstDateStr());
     setAddedQuantity('');
     setSupplierNote('');
     setSupplierId('');
@@ -269,9 +275,12 @@ export const FillExistingProductModal: React.FC<FillExistingProductModalProps> =
       ? Number(Math.max(0, totalPurchaseAmount - commissionAmount).toFixed(2))
       : totalPurchaseAmount;
 
+  const isBackdated = Boolean(purchaseDate && purchaseDate < todayIst);
+
   // Mandatory validation: every field must be filled (or explicitly marked NA where applicable)
   const missingRequiredFields: string[] = [];
   if (!selectedProduct) missingRequiredFields.push('Product');
+  if (!purchaseDate.trim()) missingRequiredFields.push('Purchase Date');
   if (addedQuantity.trim() === '' || !Number.isFinite(qtyNum) || qtyNum <= 0) {
     missingRequiredFields.push('Quantity to Fill');
   }
@@ -327,6 +336,7 @@ export const FillExistingProductModal: React.FC<FillExistingProductModalProps> =
       .join(' · ');
 
     onFillExistingProduct(selectedProduct, qtyNum, {
+      purchaseDate: purchaseDate.trim() || todayIst,
       purchasePrice: priceNum,
       weightedAverageCost: useWeightedAverage ? weightedAvgCost : priceNum,
       gstPercent: Number.isFinite(gstNum) && gstNum >= 0 ? gstNum : selectedProduct.gstPercent ?? 5,
@@ -368,6 +378,7 @@ export const FillExistingProductModal: React.FC<FillExistingProductModalProps> =
           : undefined;
       const ok = await confirmCashPayment({
         amount: netPayableAmount,
+        date: purchaseDate.trim() || todayIst,
         purpose: `Cash stock purchase of ${selectedProduct?.name || 'product'}`,
         payee: selectedSup?.name || 'Supplier Cash Purchase',
       });
@@ -500,6 +511,71 @@ export const FillExistingProductModal: React.FC<FillExistingProductModalProps> =
               </div>
             </div>
           )}
+
+          {/* Purchase Date Picker (Supports Backdated Stock Purchases) */}
+          <div
+            className={`p-3 rounded-xl border flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 transition-colors ${
+              isBackdated
+                ? 'bg-amber-50/80 border-amber-300'
+                : 'bg-slate-50 border-slate-200'
+            }`}
+          >
+            <div className="min-w-0">
+              <div className="flex items-center gap-1.5 flex-wrap">
+                <Calendar
+                  className={`w-3.5 h-3.5 shrink-0 ${
+                    isBackdated ? 'text-amber-600' : 'text-teal-600'
+                  }`}
+                />
+                <label className="text-xs font-extrabold text-slate-800">
+                  Purchase Date *
+                </label>
+                {isBackdated ? (
+                  <span className="px-1.5 py-0.5 rounded bg-amber-200 text-amber-950 text-[9.5px] font-extrabold uppercase tracking-wide">
+                    Backdated Entry
+                  </span>
+                ) : (
+                  <span className="px-1.5 py-0.5 rounded bg-teal-100 text-teal-800 text-[9.5px] font-bold">
+                    Today
+                  </span>
+                )}
+              </div>
+              <p className="text-[10.5px] text-slate-500 mt-0.5">
+                {isBackdated
+                  ? `Will be recorded under ${purchaseDate} in Purchase Log, GST, Supplier Ledger & Accounts.`
+                  : 'Pick an earlier date if recording a backdated product purchase.'}
+              </p>
+            </div>
+            <div className="flex items-center gap-1.5 shrink-0">
+              <input
+                type="date"
+                value={purchaseDate}
+                max={todayIst}
+                onChange={(e) => {
+                  setPurchaseDate(e.target.value);
+                  setErrorMsg(null);
+                }}
+                className={`px-3 py-1.5 text-xs border rounded-lg font-mono-code font-bold focus:outline-none focus:ring-2 ${
+                  !purchaseDate.trim()
+                    ? 'border-rose-400 bg-rose-50/40 focus:ring-rose-500 text-slate-900'
+                    : isBackdated
+                    ? 'border-amber-400 bg-white focus:ring-amber-500 text-amber-950'
+                    : 'border-slate-300 bg-white focus:ring-teal-500 text-slate-900'
+                }`}
+                required
+              />
+              {isBackdated && (
+                <button
+                  type="button"
+                  onClick={() => setPurchaseDate(todayIst)}
+                  className="px-2 py-1.5 text-[10.5px] font-bold rounded-lg bg-white hover:bg-slate-100 text-slate-700 border border-slate-300 cursor-pointer whitespace-nowrap"
+                  title="Reset to today's date"
+                >
+                  Today
+                </button>
+              )}
+            </div>
+          </div>
 
           {/* Quantity & Pricing Inputs */}
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
@@ -819,7 +895,12 @@ export const FillExistingProductModal: React.FC<FillExistingProductModalProps> =
                   <option value="CREDIT">On Credit (Sundry Creditors)</option>
                 </select>
                 {paymentStatus === 'CASH' && (
-                  <CashDrawerBalanceBanner amount={netPayableAmount} compact className="mt-1.5" />
+                  <CashDrawerBalanceBanner
+                    amount={netPayableAmount}
+                    date={purchaseDate || todayIst}
+                    compact
+                    className="mt-1.5"
+                  />
                 )}
               </div>
               <div>
@@ -1023,10 +1104,20 @@ export const FillExistingProductModal: React.FC<FillExistingProductModalProps> =
           {/* Live Purchase Transaction Breakdown */}
           {selectedProduct && qtyNum > 0 && purchasePrice !== '' && priceNum > 0 && gstPercent !== '' && gstNum >= 0 && (
             <div className="p-4 rounded-xl bg-slate-900 text-white space-y-2.5">
-              <div className="flex items-center justify-between text-xs border-b border-slate-800 pb-2">
+              <div className="flex flex-wrap items-center justify-between gap-2 text-xs border-b border-slate-800 pb-2">
                 <span className="font-bold text-teal-300 flex items-center gap-1.5">
                   <Receipt className="w-4 h-4" />
                   <span>Total Purchase Transaction Summary</span>
+                  <span
+                    className={`px-1.5 py-0.5 rounded font-mono-code text-[10px] ${
+                      isBackdated
+                        ? 'bg-amber-500/20 text-amber-300 border border-amber-400/40'
+                        : 'bg-slate-800 text-slate-300 border border-slate-700'
+                    }`}
+                  >
+                    {purchaseDate || todayIst}
+                    {isBackdated ? ' · Backdated' : ''}
+                  </span>
                 </span>
                 <span className="text-[10px] font-mono-code text-slate-400">
                   {qtyNum} {selectedProduct.unit} × ₹{priceNum.toFixed(2)} (WD GST) + {gstNum}% GST
@@ -1173,6 +1264,13 @@ export const FillExistingProductModal: React.FC<FillExistingProductModalProps> =
               </div>
               <div className="p-5 space-y-3.5 text-xs">
                 <div className="p-3 rounded-xl bg-amber-50 border border-amber-200 space-y-1.5">
+                  <div className="flex justify-between gap-2">
+                    <span className="text-slate-600 font-semibold">Purchase Date:</span>
+                    <span className="font-mono-code font-bold text-slate-900">
+                      {purchaseDate || todayIst}
+                      {isBackdated ? ' (Backdated)' : ''}
+                    </span>
+                  </div>
                   <div className="flex justify-between gap-2">
                     <span className="text-slate-600 font-semibold">Product:</span>
                     <span className="font-bold text-slate-900 text-right">{selectedProduct.name}</span>

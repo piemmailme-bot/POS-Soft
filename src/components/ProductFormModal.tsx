@@ -16,6 +16,7 @@ import {
   Package,
   Percent,
   Wallet,
+  Calendar,
 } from 'lucide-react';
 import {
   AccountLedgerVoucher,
@@ -33,10 +34,12 @@ import {
   generateUniqueBarcode,
 } from '../utils/productImages';
 import { computeSupplierLedger } from '../utils/supplierLedger';
+import { getIstDateStr } from '../utils/dateUtils';
 import { SupplierFormModal, SupplierSaveResult } from './SupplierFormModal';
 import { CashDrawerBalanceBanner, useCashDrawerGuard } from './CashDrawerGuardContext';
 
 export interface NewProductPurchaseMeta {
+  purchaseDate?: string;
   supplierId?: string;
   supplierName?: string;
   supplierInvoiceNo?: string;
@@ -70,6 +73,7 @@ interface ProductFormModalProps {
     product: Product,
     addedQuantity: number,
     options?: {
+      purchaseDate?: string;
       purchasePrice?: number;
       gstPercent?: number;
       batchNo?: string;
@@ -134,6 +138,8 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
   const [expiryNA, setExpiryNA] = useState(false);
   const [hsnCode, setHsnCode] = useState('3105');
   const [description, setDescription] = useState('');
+  const todayIst = getIstDateStr();
+  const [purchaseDate, setPurchaseDate] = useState<string>(todayIst);
   const [supplierId, setSupplierId] = useState('');
   const [supplierInvoiceNo, setSupplierInvoiceNo] = useState('');
   const [paymentStatus, setPaymentStatus] = useState<PurchasePaymentStatus>('BANK_UPI');
@@ -144,6 +150,8 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
   const [commissionNote, setCommissionNote] = useState('');
   const [showCreditConfirm, setShowCreditConfirm] = useState(false);
   const [isQuickAddSupplierOpen, setIsQuickAddSupplierOpen] = useState(false);
+
+  const isBackdated = Boolean(purchaseDate && purchaseDate < todayIst);
 
   const activeSuppliers = useMemo(
     () => suppliers.filter((s) => s.isActive !== false),
@@ -310,6 +318,9 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
   if (!expiryNA && !expiryDate.trim()) missingRequiredFields.push('Expiry Date');
 
   if (!isEditing) {
+    if (!purchaseDate.trim()) {
+      missingRequiredFields.push('Purchase Date');
+    }
     if (paymentStatus === 'ADVANCE') {
       if (!supplierId || supplierId === '__NA__') {
         missingRequiredFields.push('Supplier (for Advance)');
@@ -388,6 +399,7 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
       setHsnCode(initialCat.toLowerCase().includes('pesti') ? '3808' : '3105');
       setDescription('');
     }
+    setPurchaseDate(getIstDateStr());
     setSupplierId('');
     setSupplierInvoiceNo('');
     setPaymentStatus('BANK_UPI');
@@ -558,6 +570,7 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
     const matchedSupplier = resolvedSupplierId ? suppliers.find((s) => s.id === resolvedSupplierId) : undefined;
     const resolvedExpiryDate = expiryNA ? undefined : expiryDate.trim() || undefined;
     const purchaseMeta: NewProductPurchaseMeta = {
+      purchaseDate: purchaseDate.trim() || todayIst,
       supplierId: resolvedSupplierId,
       supplierName: matchedSupplier?.name || undefined,
       supplierInvoiceNo: supplierInvoiceNo.trim() || undefined,
@@ -575,6 +588,7 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
       const qtyToAdd = stock === '' ? 0 : Number(stock);
       if (qtyToAdd <= 0) return;
       onFillExistingProduct(matchedExistingProduct, qtyToAdd, {
+        purchaseDate: purchaseMeta.purchaseDate,
         purchasePrice: numPurchasePrice,
         gstPercent: numGstPercent,
         batchNo: batchNo.trim() || matchedExistingProduct.batchNo,
@@ -651,6 +665,7 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
         : undefined;
       const ok = await confirmCashPayment({
         amount: netPayableAmount,
+        date: purchaseDate.trim() || todayIst,
         purpose: `Cash purchase of ${name.trim() || 'product'}`,
         payee: resolvedSup?.name || 'Supplier Cash Purchase',
       });
@@ -1403,6 +1418,16 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
                   <span className="text-xs font-bold text-emerald-300 flex items-center gap-1.5">
                     <Package className="w-3.5 h-3.5" />
                     <span>Total Purchase Transaction Summary</span>
+                    <span
+                      className={`px-1.5 py-0.5 rounded font-mono-code text-[10px] ${
+                        isBackdated
+                          ? 'bg-amber-500/20 text-amber-300 border border-amber-400/40'
+                          : 'bg-slate-800 text-slate-300 border border-slate-700'
+                      }`}
+                    >
+                      {purchaseDate || todayIst}
+                      {isBackdated ? ' · Backdated' : ''}
+                    </span>
                   </span>
                   <span className="text-[11px] font-mono-code text-slate-300">
                     {qtyToPurchase} {unit === '0' ? 'Units' : unit} × ₹{numPurchasePrice.toFixed(2)} (WD GST) + {numGstPercent}% GST
@@ -1631,6 +1656,68 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
                 </span>
               </div>
 
+              {/* Row 0: Purchase Date Picker (Supports Backdated Product Purchases) */}
+              <div
+                className={`p-2.5 rounded-lg border flex flex-col sm:flex-row sm:items-center justify-between gap-2 transition-colors ${
+                  isBackdated
+                    ? 'bg-amber-100/70 border-amber-400'
+                    : 'bg-white border-slate-200'
+                }`}
+              >
+                <div className="min-w-0">
+                  <div className="flex items-center gap-1.5 flex-wrap">
+                    <Calendar
+                      className={`w-3.5 h-3.5 shrink-0 ${
+                        isBackdated ? 'text-amber-700' : 'text-emerald-600'
+                      }`}
+                    />
+                    <label className="text-[11px] font-extrabold text-slate-800">
+                      Purchase Date *
+                    </label>
+                    {isBackdated ? (
+                      <span className="px-1.5 py-0.5 rounded bg-amber-300/80 text-amber-950 text-[9px] font-extrabold uppercase tracking-wide">
+                        Backdated Entry
+                      </span>
+                    ) : (
+                      <span className="px-1.5 py-0.5 rounded bg-emerald-100 text-emerald-800 text-[9px] font-bold">
+                        Today
+                      </span>
+                    )}
+                  </div>
+                  <p className="text-[10px] text-slate-500 mt-0.5">
+                    {isBackdated
+                      ? `Will save under ${purchaseDate} across Purchase Log, GST, Supplier Ledger & Accounts.`
+                      : 'Choose any earlier date to record a backdated purchase entry.'}
+                  </p>
+                </div>
+                <div className="flex items-center gap-1.5 shrink-0">
+                  <input
+                    type="date"
+                    value={purchaseDate}
+                    max={todayIst}
+                    onChange={(e) => setPurchaseDate(e.target.value)}
+                    className={`px-2.5 py-1.5 text-xs border rounded-lg font-mono-code font-bold focus:outline-none focus:ring-2 ${
+                      !purchaseDate.trim()
+                        ? 'border-rose-400 bg-rose-50/40 focus:ring-rose-500 text-slate-900'
+                        : isBackdated
+                        ? 'border-amber-400 bg-white focus:ring-amber-500 text-amber-950'
+                        : 'border-slate-300 bg-white focus:ring-emerald-500 text-slate-900'
+                    }`}
+                    required
+                  />
+                  {isBackdated && (
+                    <button
+                      type="button"
+                      onClick={() => setPurchaseDate(todayIst)}
+                      className="px-2 py-1.5 text-[10px] font-bold rounded-lg bg-white hover:bg-slate-100 text-slate-700 border border-slate-300 cursor-pointer whitespace-nowrap"
+                      title="Reset to today's date"
+                    >
+                      Today
+                    </button>
+                  )}
+                </div>
+              </div>
+
               {/* Row 1: Full-Width Supplier / Company Master Selector */}
               <div className="w-full">
                 <div className="flex items-center justify-between gap-2 mb-1">
@@ -1766,7 +1853,11 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
                 </select>
 
                 {paymentStatus === 'CASH' && (
-                  <CashDrawerBalanceBanner amount={netPayableAmount} className="mt-1.5" />
+                  <CashDrawerBalanceBanner
+                    amount={netPayableAmount}
+                    date={purchaseDate || todayIst}
+                    className="mt-1.5"
+                  />
                 )}
 
                 {paymentStatus === 'ADVANCE' && (
@@ -2070,6 +2161,13 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
               </div>
               <div className="p-5 space-y-3.5 text-xs">
                 <div className="p-3 rounded-xl bg-amber-50 border border-amber-200 space-y-1.5">
+                  <div className="flex justify-between gap-2">
+                    <span className="text-slate-600 font-semibold">Purchase Date:</span>
+                    <span className="font-mono-code font-bold text-slate-900">
+                      {purchaseDate || todayIst}
+                      {isBackdated ? ' (Backdated)' : ''}
+                    </span>
+                  </div>
                   <div className="flex justify-between gap-2">
                     <span className="text-slate-600 font-semibold">Product:</span>
                     <span className="font-bold text-slate-900 text-right">{name}</span>

@@ -265,8 +265,9 @@ export const InventoryManager: React.FC<InventoryManagerProps> = ({
           : purchaseMeta?.paymentStatus === 'ADVANCE'
           ? 'Paid from Advance'
           : 'On Credit (Sundry Creditors)';
+      const dateSuffix = purchaseMeta?.purchaseDate ? ` · Date: ${purchaseMeta.purchaseDate}` : '';
       showToast(
-        `Added "${productData.name}" (${productData.stock} ${productData.unit}) · Purchase saved (${modeLabel}).`
+        `Added "${productData.name}" (${productData.stock} ${productData.unit}) · Purchase saved (${modeLabel}${dateSuffix}).`
       );
     }
   };
@@ -289,8 +290,9 @@ export const InventoryManager: React.FC<InventoryManagerProps> = ({
           true
         );
       } else {
+        const dateSuffix = options?.purchaseDate ? ` (${options.purchaseDate})` : '';
         showToast(
-          `Filled +${addedQuantity} ${displayUnit} to "${product.name}" · Saved Purchase Transaction.`
+          `Filled +${addedQuantity} ${displayUnit} to "${product.name}" · Saved Purchase Transaction${dateSuffix}.`
         );
       }
     }
