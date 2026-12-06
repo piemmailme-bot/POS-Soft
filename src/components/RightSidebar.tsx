@@ -106,7 +106,7 @@ const IdleCountdownBadge: React.FC<{
   return (
     <div
       className={`shrink-0 flex items-center gap-1 px-2 py-2 rounded-lg border font-mono-code tabular-nums text-[11px] font-extrabold leading-none ${toneClass}`}
-      title={`Auto-logout idle countdown: ${formatted} remaining (resets to 30:00 on any click, menu, or key activity)`}
+      title={`Auto-logout idle countdown: ${formatted} remaining (resets to 60:00 on any click, menu, or key activity)`}
     >
       <Clock className="w-3 h-3 shrink-0 opacity-85" />
       <span>{formatted}</span>
@@ -127,7 +127,7 @@ export const RightSidebar: React.FC<RightSidebarProps> = ({
   onOpenResetPassword,
   onLogout,
   lastActivityAtRef,
-  idleTimeoutMs = 30 * 60 * 1000,
+  idleTimeoutMs = 60 * 60 * 1000,
   isMobileOpen,
   onCloseMobile,
 }) => {

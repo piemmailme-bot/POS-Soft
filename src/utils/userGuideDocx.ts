@@ -565,7 +565,7 @@ export async function buildUserGuideBuffer(): Promise<Buffer> {
               ['SYSTEM → Cloud Backup & Restore (Admin Only)', 'Opens Chapter 17 Popup: Live table row counters, Download JSON/SQL dumps, Save Server Snapshot, Upload & Restore, and Auto-Snapshots list.'],
               ['SYSTEM → User Guide (.docx)', 'Downloads this complete 18-screenshot Word Operations Manual directly to your device.'],
               ['SYSTEM → Reset Password', 'Opens the Password Reset popup to change your password securely in the Cloud Database.'],
-              ['BOTTOM BAR → Log Out + 30:00 Countdown', 'Log Out immediately locks the terminal and returns to the Sign-In screen. The 30:00 timer counts down live during inactivity (Green > 5m, Amber ≤ 5m, Pulsing Red ≤ 1m), resets to 30:00 on any click/keypress/menu tap, and auto-logs out at 00:00.'],
+              ['BOTTOM BAR → Log Out + 60:00 Countdown', 'Log Out immediately locks the terminal and returns to the Sign-In screen. The 60:00 timer counts down live during inactivity (Green > 5m, Amber ≤ 5m, Pulsing Red ≤ 1m), resets to 60:00 on any click/keypress/menu tap, and auto-logs out at 00:00.'],
             ],
             [36, 64]
           ),
@@ -1064,7 +1064,7 @@ export async function buildUserGuideBuffer(): Promise<Buffer> {
               ['"Restricted Google Account Access — Not Authorized" appears at Sign-In', 'The Gmail chosen in Step 1 is not on the server allowlist (ALLOWED_LOGIN_EMAILS). Click "Try Another Google Account" and sign in with an authorized society email, or contact Admin/Support (7602496460) to add that email to ALLOWED_LOGIN_EMAILS in Vercel Environment Variables.'],
               ['"Continue with Google Above to Unlock" button stays locked / greyed out', 'Complete Step 1 by clicking "Continue with Google" first. If Google Sign-In opens in a new browser tab, finish picking your Gmail there and switch back — Step 2 unlocks automatically once verified.'],
               ['Save button is disabled in Add Product / Restock modal', 'Check the amber "Fill required (or NA)" banner right above the Save button. Either fill the listed field or click its "NA" button — Save unlocks immediately.'],
-              ['Session logged out automatically', 'Built-in 30-minute inactivity security lock triggered when the bottom-right countdown reached 00:00. Sign back in normally — all saved data is safe in the Cloud Database.'],
+              ['Session logged out automatically', 'Built-in 1-hour inactivity security lock triggered when the bottom-right countdown reached 00:00. Sign back in normally — all saved data is safe in the Cloud Database.'],
               ['Cash Drawer shows ₹0 in all denomination boxes', 'By design, Opening Float and Note/Coin boxes always start at ₹0 until the cashier types physical cash counts.'],
               ['How do I view yesterday’s or last week’s Z-Report?', 'Open Cash Drawer (Z-Report) → scroll to "Archived Daily Z-Report Closings" → filter by date → click View (to see breakdown + saved notes/coins) or Load (to reopen and print).'],
               ['POS Cash or UPI button is disabled / red banner shown', 'System Admin activated a Transaction Freeze mode. Admin can open Admin Center → click "Both" to restore normal billing immediately.'],

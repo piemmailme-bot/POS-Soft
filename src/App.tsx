@@ -153,7 +153,7 @@ function getExGstSellingPrice(product: Product): number {
 }
 
 const SYNC_CHANNEL_NAME = 'nabkul_pos_sync_channel_v1';
-const IDLE_LOGOUT_MS = 30 * 60 * 1000; // Auto-logout after 30 minutes of user inactivity
+const IDLE_LOGOUT_MS = 60 * 60 * 1000; // Auto-logout after 1 hour (60 minutes) of user inactivity
 const IDLE_WARNING_MS = 60 * 1000; // Show warning modal during the final 60 seconds
 
 const TAB_WINDOW_TITLES: Record<AppTabId, string> = {
@@ -1147,7 +1147,7 @@ export default function App() {
     }
   }, []);
 
-  // Automatic idle logout after 30 minutes without user clicks, menu navigation, typing, or scrolling
+  // Automatic idle logout after 1 hour without user clicks, menu navigation, typing, or scrolling
   useEffect(() => {
     if (!currentCashier) {
       setIdleWarningSeconds(null);
@@ -1178,7 +1178,7 @@ export default function App() {
       if (remaining <= 0) {
         isAutoLoggingOutRef.current = true;
         handleLogout(
-          'Automatically logged out after 30 minutes of inactivity. Please sign in again.'
+          'Automatically logged out after 1 hour of inactivity. Please sign in again.'
         );
         return;
       }
@@ -3287,13 +3287,13 @@ export default function App() {
                   Session Idle — Auto-Logout Soon
                 </h3>
                 <p className="text-[11px] text-amber-100 mt-0.5">
-                  30-minute inactivity protection
+                  1-hour inactivity protection
                 </p>
               </div>
             </div>
             <div className="p-5 space-y-4">
               <p className="text-xs sm:text-sm text-slate-700 leading-relaxed">
-                No clicks or menu activity were detected for almost 30 minutes. You will be
+                No clicks or menu activity were detected for almost 1 hour. You will be
                 automatically logged out in{' '}
                 <span className="font-mono-code font-black text-amber-700 text-sm">
                   {idleWarningSeconds}s
