@@ -70,17 +70,6 @@ export const INITIAL_CASHIERS: CashierUser[] = [
     createdAt: '2026-10-25',
   },
   {
-    id: 'cashier-402',
-    loginId: 'subrata',
-    passwordHash: 'nabkul@123',
-    name: 'Subrata Roy',
-    staffCode: 'Staff #402',
-    role: 'Senior Cashier',
-    assignedCounter: 'COUNTER-01 (KOL-NORTH)',
-    isActive: true,
-    createdAt: '2026-10-26',
-  },
-  {
     id: 'cashier-405',
     loginId: 'priya',
     passwordHash: 'nabkul@123',
@@ -90,17 +79,6 @@ export const INITIAL_CASHIERS: CashierUser[] = [
     assignedCounter: 'COUNTER-02 (KOL-NORTH)',
     isActive: true,
     createdAt: '2026-10-27',
-  },
-  {
-    id: 'cashier-101',
-    loginId: 'manager',
-    passwordHash: 'admin@nabkul',
-    name: 'Bimalendu Sarkar',
-    staffCode: 'Staff #101',
-    role: 'Society Manager',
-    assignedCounter: 'CENTRAL DESK',
-    isActive: true,
-    createdAt: '2026-10-25',
   },
 ];
 

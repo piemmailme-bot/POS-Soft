@@ -233,10 +233,34 @@ export default function App() {
         { cache: 'no-store' },
         2
       );
+      const contentType = res.headers.get('content-type') || '';
+      const isJson = contentType.includes('application/json');
+      const data = isJson ? await res.json().catch(() => null) : null;
+
       if (!res.ok) {
-        throw new Error(`HTTP ${res.status}`);
+        const serverMsg = String(data?.message || data?.error || '').trim();
+        setCloudStatus({
+          connected: false,
+          checked: true,
+          message:
+            serverMsg ||
+            `Unable to reach Cloud Storage server (HTTP ${res.status}).`,
+          reconnecting: false,
+        });
+        return false;
       }
-      const data = await res.json();
+
+      if (!data) {
+        setCloudStatus({
+          connected: false,
+          checked: true,
+          message:
+            'API backend not responding (received HTML instead of JSON). Ensure Cloudflare Pages Functions are deployed with SUPABASE_URL and SUPABASE_ANON_KEY set.',
+          reconnecting: false,
+        });
+        return false;
+      }
+
       const isConnected = Boolean(data?.connected);
       setCloudStatus({
         connected: isConnected,
@@ -1087,8 +1111,7 @@ export default function App() {
       cashierName: `${cashier.name} (${cashier.staffCode})`,
       counterId: counter,
     }));
-    const isUserAdmin = cashier.role === 'System Admin' || cashier.loginId === 'admin';
-    setActiveTab(isUserAdmin ? 'admin' : 'pos');
+    setActiveTab('pos');
   };
 
   const handleLogout = useCallback(async (reasonOrEvent?: unknown) => {
@@ -1234,6 +1257,7 @@ export default function App() {
 
   // Cashier staff management
   const handleAddCashier = (newCashierData: Omit<CashierUser, 'id'>) => {
+    if (!ensureCloudStorageActive()) return;
     const newId = `cashier-${Date.now()}`;
     const newCashier: CashierUser = {
       ...newCashierData,
@@ -1248,6 +1272,7 @@ export default function App() {
   };
 
   const handleRemoveCashier = (cashierId: string) => {
+    if (!ensureCloudStorageActive()) return;
     const target = cashiers.find((c) => c.id === cashierId);
     if (!target) return;
     setCashiers((prev) => prev.filter((c) => c.id !== cashierId));
@@ -1259,6 +1284,7 @@ export default function App() {
   };
 
   const handleToggleCashierStatus = (cashierId: string) => {
+    if (!ensureCloudStorageActive()) return;
     const target = cashiers.find((c) => c.id === cashierId);
     if (!target) return;
     const nextStatus = !target.isActive;
@@ -1329,6 +1355,7 @@ export default function App() {
   };
 
   const handleResetPassword = (cashierId: string, newPass: string) => {
+    if (!ensureCloudStorageActive()) return;
     const target = cashiers.find((c) => c.id === cashierId);
     if (!target) return;
     const updatedUser = { ...target, passwordHash: newPass };
@@ -1344,6 +1371,7 @@ export default function App() {
   };
 
   const handleUpdateAdminSettings = async (newSettings: AdminStoreSettings) => {
+    if (!ensureCloudStorageActive()) return;
     const prevMode = getTransactionMode(adminSettings);
     const nextMode = getTransactionMode(newSettings);
     const normalizedSettings: AdminStoreSettings = {

@@ -184,17 +184,32 @@ export function createApiApp(options: CreateApiAppOptions = {}): express.Express
   // Parse JSON bodies (allow large backup restore payloads)
   app.use(express.json({ limit: '15mb' }));
 
-  // Same-origin / forwarded-host aware CORS (no wildcard '*' on authenticated endpoints)
+  // Same-origin / Cloudflare Pages / configured-origin aware CORS
+  const configuredCorsOrigins = new Set(
+    String(process.env.ALLOWED_CORS_ORIGINS || '')
+      .split(',')
+      .map((item) => item.trim().replace(/\/+$/, '').toLowerCase())
+      .filter(Boolean)
+  );
+
   app.use((req, res, next) => {
     const origin = req.headers.origin;
     const host = (req.headers['x-forwarded-host'] || req.headers.host || '')
       .toString()
       .split(',')[0]
       .trim();
-    if (origin && host) {
+    if (origin) {
       try {
         const parsedOrigin = new URL(origin);
-        if (parsedOrigin.host === host) {
+        const normalizedOrigin = `${parsedOrigin.protocol}//${parsedOrigin.host}`.toLowerCase();
+        const isSameHost = Boolean(host && parsedOrigin.host === host);
+        const isCloudflarePagesOrigin =
+          parsedOrigin.protocol === 'https:' &&
+          (parsedOrigin.hostname.endsWith('.pages.dev') ||
+            parsedOrigin.hostname.endsWith('.workers.dev'));
+        const isExplicitlyAllowed = configuredCorsOrigins.has(normalizedOrigin);
+
+        if (isSameHost || isCloudflarePagesOrigin || isExplicitlyAllowed) {
           res.setHeader('Access-Control-Allow-Origin', origin);
           res.setHeader('Vary', 'Origin');
         }
@@ -202,8 +217,11 @@ export function createApiApp(options: CreateApiAppOptions = {}): express.Express
         // ignore invalid origin header
       }
     }
-    res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, DELETE, OPTIONS');
-    res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization');
+    res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, PATCH, DELETE, OPTIONS');
+    res.setHeader(
+      'Access-Control-Allow-Headers',
+      'Content-Type, Authorization, Cache-Control, Pragma'
+    );
     if (req.method === 'OPTIONS') {
       return res.sendStatus(200);
     }
@@ -411,7 +429,7 @@ export function createApiApp(options: CreateApiAppOptions = {}): express.Express
     }
   });
 
-  app.post('/api/auth/reset-password', async (req, res) => {
+  app.post('/api/auth/reset-password', requireCloudStorageActive, async (req, res) => {
     try {
       const { loginId, currentPassword, newPassword, accountType } = req.body || {};
       const result = await resetUserOrAdminPassword({
@@ -551,7 +569,7 @@ export function createApiApp(options: CreateApiAppOptions = {}): express.Express
     res.json({ success: true });
   });
 
-  app.post('/api/backup/restore', requireAdminOrDeveloper, async (req, res) => {
+  app.post('/api/backup/restore', requireAdminOrDeveloper, requireCloudStorageActive, async (req, res) => {
     try {
       const payload = req.body;
       if (payload?.snapshotFilename) {
@@ -595,7 +613,7 @@ export function createApiApp(options: CreateApiAppOptions = {}): express.Express
     }
   });
 
-  app.post('/api/admin/prune-categories', requireAdminOrDeveloper, async (req, res) => {
+  app.post('/api/admin/prune-categories', requireAdminOrDeveloper, requireCloudStorageActive, async (req, res) => {
     try {
       const allowedCategories = Array.isArray(req.body?.allowedCategories)
         ? req.body.allowedCategories
@@ -992,7 +1010,7 @@ export function createApiApp(options: CreateApiAppOptions = {}): express.Express
     }
   });
 
-  app.post('/api/cashiers', requireAdminOrDeveloper, async (req, res) => {
+  app.post('/api/cashiers', requireAdminOrDeveloper, requireCloudStorageActive, async (req, res) => {
     try {
       const payload = { ...(req.body || {}) };
       if (payload.role === 'Developer') {
@@ -1006,7 +1024,7 @@ export function createApiApp(options: CreateApiAppOptions = {}): express.Express
     }
   });
 
-  app.put('/api/cashiers/:id', requireAdminOrDeveloper, async (req, res) => {
+  app.put('/api/cashiers/:id', requireAdminOrDeveloper, requireCloudStorageActive, async (req, res) => {
     try {
       const all = await getAllCashiers();
       const target = all.find((c) => c.id === req.params.id);
@@ -1023,7 +1041,7 @@ export function createApiApp(options: CreateApiAppOptions = {}): express.Express
     }
   });
 
-  app.post('/api/cashiers/:id/unlock', requireAdminOrDeveloper, async (req, res) => {
+  app.post('/api/cashiers/:id/unlock', requireAdminOrDeveloper, requireCloudStorageActive, async (req, res) => {
     try {
       const session = (req as any).authSession;
       const unlockedBy = session
@@ -1037,7 +1055,7 @@ export function createApiApp(options: CreateApiAppOptions = {}): express.Express
     }
   });
 
-  app.delete('/api/cashiers/:id', requireAdminOrDeveloper, async (req, res) => {
+  app.delete('/api/cashiers/:id', requireAdminOrDeveloper, requireCloudStorageActive, async (req, res) => {
     try {
       const all = await getAllCashiers();
       const target = all.find((c) => c.id === req.params.id);
@@ -1065,7 +1083,7 @@ export function createApiApp(options: CreateApiAppOptions = {}): express.Express
     }
   });
 
-  app.put('/api/settings', requireAdminOrDeveloper, async (req, res) => {
+  app.put('/api/settings', requireAdminOrDeveloper, requireCloudStorageActive, async (req, res) => {
     try {
       await updateAdminSettings(req.body);
       res.json({ success: true });

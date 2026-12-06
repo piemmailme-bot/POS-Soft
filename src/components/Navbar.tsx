@@ -2,6 +2,7 @@ import React from 'react';
 import { ShoppingBag, QrCode, Store, Clock, UserCheck, AlertTriangle, Database, RefreshCw, Menu } from 'lucide-react';
 import { SocietyProfile, CashierUser, AdminStoreSettings } from '../types';
 import { getTransactionMode } from '../utils/transactionControl';
+import { fetchWithWakeupRetry } from '../utils/api';
 import type { AppTabId } from './RightSidebar';
 
 interface NavbarProps {
@@ -50,7 +51,7 @@ export const Navbar: React.FC<NavbarProps> = ({
   React.useEffect(() => {
     const fetchStatus = async () => {
       try {
-        const res = await fetch('/api/supabase/status', { cache: 'no-store' });
+        const res = await fetchWithWakeupRetry('/api/supabase/status', { cache: 'no-store' }, 1);
         const data = await res.json();
         const next = { connected: Boolean(data?.connected), message: String(data?.message || '') };
         setDbStatus(next);

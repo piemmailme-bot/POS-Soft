@@ -11,6 +11,7 @@ import {
   Lock,
 } from 'lucide-react';
 import { CashierUser } from '../types';
+import { fetchWithWakeupRetry } from '../utils/api';
 
 interface ResetPasswordModalProps {
   isOpen: boolean;
@@ -129,7 +130,7 @@ export const ResetPasswordModal: React.FC<ResetPasswordModalProps> = ({
 
     setIsSubmitting(true);
     try {
-      const res = await fetch('/api/auth/reset-password', {
+      const res = await fetchWithWakeupRetry('/api/auth/reset-password', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({

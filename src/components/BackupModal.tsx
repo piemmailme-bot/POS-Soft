@@ -18,7 +18,7 @@ import {
   X,
   Clock,
 } from 'lucide-react';
-import { authFetch } from '../utils/api';
+import { authFetch, fetchWithWakeupRetry } from '../utils/api';
 
 interface SupabaseStatus {
   configured: boolean;
@@ -103,7 +103,7 @@ export const BackupModal: React.FC<BackupModalProps> = ({ isOpen, onClose, onRel
 
   const fetchStatus = async () => {
     try {
-      const res = await fetch('/api/supabase/status');
+      const res = await fetchWithWakeupRetry('/api/supabase/status', { cache: 'no-store' }, 1);
       const data = await res.json();
       setStatus(data);
     } catch {
@@ -402,7 +402,7 @@ export const BackupModal: React.FC<BackupModalProps> = ({ isOpen, onClose, onRel
     setError(null);
     setSuccess(null);
     try {
-      const res = await fetch('/api/supabase/status?reconnect=1', { cache: 'no-store' });
+      const res = await fetchWithWakeupRetry('/api/supabase/status?reconnect=1', { cache: 'no-store' }, 1);
       const data = await res.json();
       setStatus(data);
       if (data?.connected) {

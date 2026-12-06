@@ -28,13 +28,7 @@ export const ReceiptModal: React.FC<ReceiptModalProps> = ({
 }) => {
   const [digitalQrUrl, setDigitalQrUrl] = useState<string>('');
   const [paperFormat, setPaperFormat] = useState<'80mm' | '58mm' | 'A4'>('80mm');
-  const [autoPrintEnabled, setAutoPrintEnabled] = useState<boolean>(() => {
-    try {
-      return localStorage.getItem(AUTO_PRINT_KEY) === 'true';
-    } catch {
-      return false;
-    }
-  });
+  const [autoPrintEnabled, setAutoPrintEnabled] = useState<boolean>(false);
   const [showPrinterGuide, setShowPrinterGuide] = useState<boolean>(false);
   const [directPrintNotice, setDirectPrintNotice] = useState<{
     type: 'success' | 'error';
@@ -110,11 +104,6 @@ export const ReceiptModal: React.FC<ReceiptModalProps> = ({
 
   const handleToggleAutoPrint = (checked: boolean) => {
     setAutoPrintEnabled(checked);
-    try {
-      localStorage.setItem(AUTO_PRINT_KEY, String(checked));
-    } catch {
-      // ignore storage errors
-    }
   };
 
   const handleDownloadTxt = () => {

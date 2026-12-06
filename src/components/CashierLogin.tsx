@@ -21,7 +21,7 @@ import {
 import { CashierUser, SocietyProfile, AdminStoreSettings } from '../types';
 import { getTransactionMode } from '../utils/transactionControl';
 import { ResetPasswordModal } from './ResetPasswordModal';
-import { setSessionToken, fetchWithWakeupRetry } from '../utils/api';
+import { setSessionToken, fetchWithWakeupRetry, getApiHref } from '../utils/api';
 import {
   SUPABASE_AUTH_STORAGE_KEY,
   getSupabaseAuthClient,
@@ -100,34 +100,13 @@ function isAllowedExternalEmail(rawEmail?: string | null): boolean {
   return ALLOWED_EXTERNAL_LINK_EMAILS.includes(normalized);
 }
 
-interface SavedCredentialSlot {
-  email?: string;
-  loginId?: string;
-  password?: string;
-  selectedCounter?: string;
-}
-
-interface SavedAutofillLogin {
-  loginMode?: 'cashier' | 'admin';
-  email?: string;
-  loginId?: string;
-  password?: string;
-  selectedCounter?: string;
-  remember?: boolean;
-  byMode?: Partial<Record<'cashier' | 'admin', SavedCredentialSlot>>;
-  byAccount?: Record<string, SavedCredentialSlot>;
-}
-
-function loadSavedAutofill(): SavedAutofillLogin {
+function clearLegacyAutofillStorage(): void {
+  // Strictly disabled: never read or persist credentials in browser localStorage
   try {
-    const raw = localStorage.getItem(AUTOFILL_STORAGE_KEY);
-    if (!raw) return {};
-    const parsed = JSON.parse(raw);
-    if (parsed && typeof parsed === 'object') return parsed as SavedAutofillLogin;
+    localStorage.removeItem(AUTOFILL_STORAGE_KEY);
   } catch {
-    // ignore storage read errors
+    // ignore
   }
-  return {};
 }
 
 export const CashierLogin: React.FC<CashierLoginProps> = ({
@@ -142,21 +121,19 @@ export const CashierLogin: React.FC<CashierLoginProps> = ({
   cloudMessage,
   onRetryCloud,
 }) => {
-  const savedAutofill = React.useMemo(() => loadSavedAutofill(), []);
-  const initialMode: 'cashier' | 'admin' =
-    savedAutofill.loginMode === 'admin' ? 'admin' : 'cashier';
-  const initialModeSlot = savedAutofill.byMode?.[initialMode];
+  const initialMode: 'cashier' | 'admin' = 'cashier';
 
-  const [rememberLogin, setRememberLogin] = useState<boolean>(savedAutofill.remember !== false);
+  useEffect(() => {
+    clearLegacyAutofillStorage();
+  }, []);
+
   const [loginMode, setLoginMode] = useState<'cashier' | 'admin'>(initialMode);
   const [verifiedGoogle, setVerifiedGoogle] = useState<VerifiedGoogleAccount | null>(null);
   const [isGoogleChecking, setIsGoogleChecking] = useState<boolean>(false);
   const [rejectedEmail, setRejectedEmail] = useState<string | null>(null);
-  const [loginId, setLoginId] = useState(savedAutofill.loginId || initialModeSlot?.loginId || '');
-  const [password, setPassword] = useState(savedAutofill.password || initialModeSlot?.password || '');
-  const [selectedCounter, setSelectedCounter] = useState(
-    savedAutofill.selectedCounter || initialModeSlot?.selectedCounter || 'COUNTER-01 (KOL-NORTH)'
-  );
+  const [loginId, setLoginId] = useState('');
+  const [password, setPassword] = useState('');
+  const [selectedCounter, setSelectedCounter] = useState('COUNTER-01 (KOL-NORTH)');
   const [showPassword, setShowPassword] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(sessionNotice || null);
   const [isUnauthorizedEmail, setIsUnauthorizedEmail] = useState<boolean>(false);
@@ -393,42 +370,16 @@ export const CashierLogin: React.FC<CashierLoginProps> = ({
   };
 
   const persistAutofill = (
-    nextMode: 'cashier' | 'admin',
-    nextLoginId: string,
-    nextPassword: string,
-    nextCounter: string
+    _nextMode: 'cashier' | 'admin',
+    _nextLoginId: string,
+    _nextPassword: string,
+    _nextCounter: string
   ) => {
+    // Strictly disabled: never persist credentials in localStorage
     try {
-      if (rememberLogin) {
-        const existing = loadSavedAutofill();
-        const trimmedLoginId = nextLoginId.trim();
-        const accountKey = `${nextMode}:${trimmedLoginId.toLowerCase()}`;
-        const slot: SavedCredentialSlot = {
-          loginId: trimmedLoginId,
-          password: nextPassword,
-          selectedCounter: nextCounter,
-        };
-        const payload: SavedAutofillLogin = {
-          loginMode: nextMode,
-          loginId: trimmedLoginId,
-          password: nextPassword,
-          selectedCounter: nextCounter,
-          remember: true,
-          byMode: {
-            ...(existing.byMode || {}),
-            [nextMode]: slot,
-          },
-          byAccount: {
-            ...(existing.byAccount || {}),
-            ...(trimmedLoginId ? { [accountKey]: slot } : {}),
-          },
-        };
-        localStorage.setItem(AUTOFILL_STORAGE_KEY, JSON.stringify(payload));
-      } else {
-        localStorage.removeItem(AUTOFILL_STORAGE_KEY);
-      }
+      localStorage.removeItem(AUTOFILL_STORAGE_KEY);
     } catch {
-      // ignore storage write errors
+      // ignore
     }
   };
 
@@ -462,15 +413,12 @@ export const CashierLogin: React.FC<CashierLoginProps> = ({
   const defaultAdminId = defaultAdmin?.loginId || 'admin';
   const defaultAdminCounter = defaultAdmin?.assignedCounter || 'ADMIN DESK (CENTRAL)';
 
-  // Ensure Login ID is never left blank on initial load if cashiers list is available
+  // Ensure Admin Login ID defaults to admin when in admin mode; Cashier ID stays manual
   useEffect(() => {
     if (loginId.trim()) return;
     if (loginMode === 'admin') {
       setLoginId(defaultAdminId);
       setSelectedCounter(defaultAdminCounter);
-    } else if (cashierStaffList.length > 0) {
-      setLoginId(cashierStaffList[0].loginId);
-      setSelectedCounter(cashierStaffList[0].assignedCounter);
     }
   }, [cashiers.length, loginMode]);
 
@@ -557,44 +505,21 @@ export const CashierLogin: React.FC<CashierLoginProps> = ({
     }
   };
 
-  const handleQuickFillCashier = (cashier: CashierUser) => {
-    const latest = loadSavedAutofill();
-    const accountSlot = latest.byAccount?.[`cashier:${cashier.loginId.toLowerCase()}`];
-    setLoginId(cashier.loginId);
-    setSelectedCounter(cashier.assignedCounter);
-    setPassword(cashier.isLocked ? '' : accountSlot?.password || '');
-    setIsUnauthorizedEmail(false);
-    setIsAccountLockedError(Boolean(cashier.isLocked));
-    setErrorMessage(
-      cashier.isLocked
-        ? 'Account locked after 3 wrong password attempts. Only System Administrator can unlock this account.'
-        : null
-    );
-  };
-
   const switchMode = (nextMode: 'cashier' | 'admin') => {
-    const latest = loadSavedAutofill();
-    const modeSlot = latest.byMode?.[nextMode];
+    clearLegacyAutofillStorage();
     setLoginMode(nextMode);
     setIsUnauthorizedEmail(false);
     setIsAccountLockedError(false);
     setErrorMessage(null);
 
     if (nextMode === 'admin') {
-      const nextId = modeSlot?.loginId || defaultAdminId;
-      const accountSlot = latest.byAccount?.[`admin:${nextId.toLowerCase()}`];
-      setLoginId(nextId);
-      setPassword(modeSlot?.password ?? accountSlot?.password ?? '');
-      setSelectedCounter(modeSlot?.selectedCounter || defaultAdminCounter);
+      setLoginId(defaultAdminId);
+      setPassword('');
+      setSelectedCounter(defaultAdminCounter);
     } else {
-      const firstCashier = cashierStaffList[0];
-      const nextId = modeSlot?.loginId || (firstCashier ? firstCashier.loginId : '');
-      const accountSlot = nextId ? latest.byAccount?.[`cashier:${nextId.toLowerCase()}`] : undefined;
-      setLoginId(nextId);
-      setPassword(modeSlot?.password ?? accountSlot?.password ?? '');
-      setSelectedCounter(
-        modeSlot?.selectedCounter || (firstCashier ? firstCashier.assignedCounter : 'COUNTER-01 (KOL-NORTH)')
-      );
+      setLoginId('');
+      setPassword('');
+      setSelectedCounter('COUNTER-01 (KOL-NORTH)');
     }
   };
 
@@ -989,7 +914,7 @@ export const CashierLogin: React.FC<CashierLoginProps> = ({
                       setLoginId(e.target.value);
                       setIsAccountLockedError(false);
                     }}
-                    placeholder={loginMode === 'admin' ? 'e.g. admin' : 'e.g. subrata or priya'}
+                    placeholder={loginMode === 'admin' ? 'e.g. admin' : 'Enter your cashier login ID'}
                     className="w-full pl-9 pr-3 py-2 text-xs sm:text-sm bg-neutral-50 border border-neutral-300 rounded-xl focus:bg-white focus:outline-none focus:ring-2 focus:ring-black font-medium"
                     required
                   />
@@ -1047,27 +972,6 @@ export const CashierLogin: React.FC<CashierLoginProps> = ({
                 </div>
               </div>
 
-              {/* Remember Autofill Checkbox */}
-              <label className="flex items-center gap-2 text-[11px] text-slate-600 cursor-pointer select-none pt-0.5">
-                <input
-                  type="checkbox"
-                  checked={rememberLogin}
-                  onChange={(e) => {
-                    const checked = e.target.checked;
-                    setRememberLogin(checked);
-                    if (!checked) {
-                      try {
-                        localStorage.removeItem(AUTOFILL_STORAGE_KEY);
-                      } catch {
-                        // ignore
-                      }
-                    }
-                  }}
-                  className="w-3.5 h-3.5 rounded border-neutral-400 text-black accent-black focus:ring-black"
-                />
-                <span>Remember Login ID &amp; Password (auto-fill)</span>
-              </label>
-
               {/* Submit */}
               <button
                 type="submit"
@@ -1109,56 +1013,6 @@ export const CashierLogin: React.FC<CashierLoginProps> = ({
               </button>
             </form>
 
-            {/* Quick Cashier Staff Logins (compact grid) */}
-            {loginMode === 'cashier' && cashierStaffList.length > 0 && (
-              <div className="pt-2.5 border-t border-slate-200">
-                <span className="text-[10px] font-bold text-slate-500 uppercase tracking-wider block mb-1.5">
-                  Active Cashier Staff (Click to Autofill ID):
-                </span>
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
-                  {cashierStaffList.map((cashier) => {
-                    const locked = Boolean(cashier.isLocked);
-                    const failed = Number(cashier.failedLoginAttempts || 0);
-                    return (
-                      <button
-                        key={cashier.id}
-                        type="button"
-                        onClick={() => handleQuickFillCashier(cashier)}
-                        className={`p-2 rounded-lg border flex items-center justify-between text-left transition-colors group cursor-pointer ${
-                          locked
-                            ? 'border-rose-300 bg-rose-50/70 hover:border-rose-500'
-                            : 'border-neutral-200 hover:border-black hover:bg-neutral-100/80'
-                        }`}
-                      >
-                        <div className="min-w-0">
-                          <div className="text-[11px] font-bold text-neutral-900 group-hover:text-black truncate">
-                            {cashier.name}
-                          </div>
-                          <div className="text-[10px] text-neutral-500 font-mono-code truncate">
-                            ID: <strong className="text-neutral-800">{cashier.loginId}</strong>
-                          </div>
-                        </div>
-                        {locked ? (
-                          <span className="inline-flex items-center gap-0.5 text-[9px] font-extrabold text-rose-700 bg-rose-100 border border-rose-300 px-1.5 py-0.5 rounded flex-shrink-0 ml-1">
-                            <Lock className="w-2.5 h-2.5" />
-                            <span>LOCKED</span>
-                          </span>
-                        ) : failed > 0 ? (
-                          <span className="text-[9px] font-bold text-amber-800 bg-amber-100 border border-amber-300 px-1.5 py-0.5 rounded flex-shrink-0 ml-1">
-                            {failed}/3 wrong
-                          </span>
-                        ) : (
-                          <span className="text-[9px] font-semibold text-neutral-900 bg-neutral-200/80 px-1.5 py-0.5 rounded flex-shrink-0 ml-1">
-                            {cashier.staffCode}
-                          </span>
-                        )}
-                      </button>
-                    );
-                  })}
-                </div>
-              </div>
-            )}
-
             {/* In Admin Mode */}
             {loginMode === 'admin' && (
               <div className="p-2.5 bg-amber-50 border border-amber-200 rounded-xl text-amber-900 text-[11px] flex items-center justify-between gap-2">
@@ -1174,13 +1028,10 @@ export const CashierLogin: React.FC<CashierLoginProps> = ({
                 <button
                   type="button"
                   onClick={() => {
-                    const latest = loadSavedAutofill();
-                    const adminSlot =
-                      latest.byMode?.admin ||
-                      latest.byAccount?.[`admin:${defaultAdminId.toLowerCase()}`];
-                    setLoginId(adminSlot?.loginId || defaultAdminId);
-                    setPassword(adminSlot?.password || '');
-                    setSelectedCounter(adminSlot?.selectedCounter || defaultAdminCounter);
+                    clearLegacyAutofillStorage();
+                    setLoginId(defaultAdminId);
+                    setPassword('');
+                    setSelectedCounter(defaultAdminCounter);
                     setIsUnauthorizedEmail(false);
                     setErrorMessage(null);
                   }}
@@ -1200,7 +1051,7 @@ export const CashierLogin: React.FC<CashierLoginProps> = ({
                 <span>Restricted External Link</span>
               </span>
               <a
-                href="/api/user-guide/download"
+                href={getApiHref('/api/user-guide/download')}
                 download="Deganga_CADPFSCS_User_Guide.docx"
                 className="text-neutral-900 hover:text-black hover:underline flex items-center gap-1 font-semibold"
                 title="Download New User Guide in Microsoft Word (.docx) format"

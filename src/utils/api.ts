@@ -1,6 +1,29 @@
 // Universal API Client for Nabkul POS SQL Database Backend
 // Connects to local express routes '/api/*' or any custom backend via VITE_API_URL
-export const API_BASE_URL = (import.meta.env.VITE_API_URL || '').replace(/\/$/, '') + '/api';
+export const API_ORIGIN = String(import.meta.env.VITE_API_URL || '')
+  .trim()
+  .replace(/\/+$/, '')
+  .replace(/\/api$/i, '');
+
+export const API_BASE_URL = `${API_ORIGIN}/api`;
+
+export function resolveApiUrl(input: RequestInfo | URL): RequestInfo | URL {
+  if (typeof input === 'string') {
+    if (API_ORIGIN && (input === '/api' || input.startsWith('/api/'))) {
+      return `${API_ORIGIN}${input}`;
+    }
+    return input;
+  }
+  return input;
+}
+
+export function getApiHref(path: string): string {
+  const normalized = path.startsWith('/') ? path : `/${path}`;
+  if (API_ORIGIN && (normalized === '/api' || normalized.startsWith('/api/'))) {
+    return `${API_ORIGIN}${normalized}`;
+  }
+  return normalized;
+}
 
 const unauthorizedListeners = new Set<(reason?: string) => void>();
 let inMemorySessionToken: string | null = null;
@@ -63,8 +86,9 @@ export async function fetchWithWakeupRetry(
   options?: RequestInit,
   maxRetries = 2
 ): Promise<Response> {
+  const resolvedInput = resolveApiUrl(input);
   const method = String(options?.method || 'GET').toUpperCase();
-  const urlStr = input.toString();
+  const urlStr = resolvedInput.toString();
   const canRetryOnNetworkError =
     method === 'GET' ||
     method === 'HEAD' ||
@@ -74,7 +98,7 @@ export async function fetchWithWakeupRetry(
 
   for (let attempt = 0; attempt <= maxRetries; attempt++) {
     try {
-      const res = await fetch(input, options);
+      const res = await fetch(resolvedInput, options);
       // Do not retry 503 JSON responses explicitly marked cloudOffline by our backend
       if (RETRYABLE_GATEWAY_STATUSES.has(res.status) && attempt < maxRetries) {
         const contentType = res.headers.get('content-type') || '';

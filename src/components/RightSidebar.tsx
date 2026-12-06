@@ -25,6 +25,7 @@ import {
 } from 'lucide-react';
 import { SocietyProfile, CashierUser, AdminStoreSettings } from '../types';
 import { getTransactionMode } from '../utils/transactionControl';
+import { getApiHref } from '../utils/api';
 
 export type AppTabId =
   | 'pos'
@@ -615,7 +616,7 @@ export const RightSidebar: React.FC<RightSidebarProps> = ({
             )}
 
             <a
-              href="/api/user-guide/download"
+              href={getApiHref('/api/user-guide/download')}
               download="Deganga_CADPFSCS_User_Guide.docx"
               onClick={onCloseMobile}
               title="Download User Guide (.docx)"

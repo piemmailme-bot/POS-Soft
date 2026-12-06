@@ -35,14 +35,22 @@ import {
   normalizeNameKey,
 } from '../utils/supplierLedger.ts';
 
-dotenv.config();
+try {
+  dotenv.config();
+} catch {
+  // Ignore when running in edge/serverless runtimes without local .env filesystem access
+}
 
-const TOKEN_SECRET =
-  process.env.SESSION_SECRET ||
-  process.env.SUPABASE_SERVICE_ROLE_KEY ||
-  process.env.SUPABASE_ANON_KEY ||
-  process.env.VITE_SUPABASE_ANON_KEY ||
-  crypto.randomBytes(32).toString('hex');
+const FALLBACK_RANDOM_SECRET = crypto.randomBytes(32).toString('hex');
+function getTokenSecret(): string {
+  return (
+    process.env.SESSION_SECRET ||
+    process.env.SUPABASE_SERVICE_ROLE_KEY ||
+    process.env.SUPABASE_ANON_KEY ||
+    process.env.VITE_SUPABASE_ANON_KEY ||
+    FALLBACK_RANDOM_SECRET
+  );
+}
 const DEFAULT_DEVELOPER_EMAIL = (process.env.DEVELOPER_EMAIL || 'piemmailme@gmail.com')
   .trim()
   .toLowerCase();
@@ -130,7 +138,7 @@ export function createSessionToken(
       exp: Date.now() + 1000 * 60 * 60 * 24 * 7, // 7 days
     })
   ).toString('base64url');
-  const sig = crypto.createHmac('sha256', TOKEN_SECRET).update(payload).digest('base64url');
+  const sig = crypto.createHmac('sha256', getTokenSecret()).update(payload).digest('base64url');
   return `${payload}.${sig}`;
 }
 
@@ -147,7 +155,7 @@ export function verifySessionToken(
 } | null {
   if (!token || !token.includes('.')) return null;
   const [payload, sig] = token.split('.');
-  const expectedSig = crypto.createHmac('sha256', TOKEN_SECRET).update(payload).digest('base64url');
+  const expectedSig = crypto.createHmac('sha256', getTokenSecret()).update(payload).digest('base64url');
   try {
     const sigBuf = Buffer.from(sig);
     const expBuf = Buffer.from(expectedSig);
@@ -180,6 +188,54 @@ export const supabaseStatus = {
   connected: false,
   message: 'Supabase initialization pending...',
 };
+
+/**
+ * Syncs per-request environment variables (e.g. Cloudflare Pages `context.env`)
+ * into `process.env` and populates active Supabase credentials if not yet set.
+ */
+export function applyRuntimeEnv(env?: Record<string, unknown>): void {
+  if (!env || typeof env !== 'object') return;
+  const runtimeKeys = [
+    'SUPABASE_URL',
+    'SUPABASE_ANON_KEY',
+    'SUPABASE_SERVICE_ROLE_KEY',
+    'VITE_SUPABASE_URL',
+    'VITE_SUPABASE_ANON_KEY',
+    'SESSION_SECRET',
+    'ALLOWED_LOGIN_EMAILS',
+    'DEVELOPER_EMAIL',
+    'DEVELOPER_PASSCODE',
+    'ALLOWED_CORS_ORIGINS',
+  ];
+  const procEnv = typeof process !== 'undefined' && process.env ? process.env : undefined;
+  for (const key of runtimeKeys) {
+    const val = env[key];
+    if (typeof val === 'string' && val.trim() && procEnv && !procEnv[key]) {
+      procEnv[key] = val.trim();
+    }
+  }
+  const envUrl =
+    (typeof env.SUPABASE_URL === 'string' && env.SUPABASE_URL.trim()) ||
+    (typeof env.VITE_SUPABASE_URL === 'string' && env.VITE_SUPABASE_URL.trim()) ||
+    '';
+  const envKey =
+    (typeof env.SUPABASE_SERVICE_ROLE_KEY === 'string' && env.SUPABASE_SERVICE_ROLE_KEY.trim()) ||
+    (typeof env.SUPABASE_ANON_KEY === 'string' && env.SUPABASE_ANON_KEY.trim()) ||
+    (typeof env.VITE_SUPABASE_ANON_KEY === 'string' && env.VITE_SUPABASE_ANON_KEY.trim()) ||
+    '';
+  if (!activeUrl) {
+    activeUrl = procEnv?.SUPABASE_URL || procEnv?.VITE_SUPABASE_URL || envUrl || '';
+  }
+  if (!activeKey) {
+    activeKey =
+      procEnv?.SUPABASE_SERVICE_ROLE_KEY ||
+      procEnv?.SUPABASE_ANON_KEY ||
+      procEnv?.VITE_SUPABASE_ANON_KEY ||
+      envKey ||
+      '';
+  }
+  supabaseStatus.configured = Boolean(activeUrl && activeKey);
+}
 
 function isServiceRoleJwt(key: string): boolean {
   const parts = key.split('.');
@@ -426,6 +482,64 @@ export function saveStoreToDisk() {
   // Intentionally disabled: All data is saved exclusively to Supabase tables.
 }
 
+/**
+ * Schema-resilient Supabase upsert helper.
+ * Writes the full rich row directly to the target Supabase table.
+ * If the live database has not yet executed the latest ALTER TABLE ADD COLUMN
+ * statements (PostgREST PGRST204), it prunes only the missing column(s) and
+ * retries so records ALWAYS persist directly to their own Supabase table.
+ */
+async function smartUpsertToSupabase(
+  tableName: string,
+  rows: Record<string, any>[],
+  options?: { onConflict?: string }
+): Promise<{ ok: boolean; error?: string; prunedColumns?: string[] }> {
+  if (!supabase || !supabaseStatus.connected) {
+    return { ok: false, error: 'Cloud Database is not connected.' };
+  }
+  if (!Array.isArray(rows) || rows.length === 0) {
+    return { ok: true };
+  }
+
+  let workingRows = rows.map((r) => ({ ...r }));
+  const prunedColumns: string[] = [];
+
+  for (let attempt = 0; attempt < 20; attempt++) {
+    const query = options?.onConflict
+      ? supabase.from(tableName).upsert(workingRows, { onConflict: options.onConflict })
+      : supabase.from(tableName).upsert(workingRows);
+    const { error } = await query;
+    if (!error) {
+      if (prunedColumns.length > 0) {
+        console.warn(
+          `[Supabase Schema Notice] Saved to "${tableName}" after skipping unprovisioned column(s): ${prunedColumns.join(', ')}. Run supabase_schema.sql in Supabase SQL Editor to enable these columns.`
+        );
+      }
+      return { ok: true, prunedColumns };
+    }
+
+    const msg = String(error.message || '');
+    if (error.code === 'PGRST204' || msg.includes('schema cache')) {
+      const match = msg.match(/'([^']+)'/);
+      const missingCol = match ? match[1] : null;
+      if (missingCol && workingRows.some((r) => missingCol in r)) {
+        prunedColumns.push(missingCol);
+        workingRows = workingRows.map((r) => {
+          const copy = { ...r };
+          delete copy[missingCol];
+          return copy;
+        });
+        continue;
+      }
+    }
+
+    console.error(`[Supabase Error] smartUpsertToSupabase(${tableName}):`, error.message);
+    return { ok: false, error: error.message, prunedColumns };
+  }
+
+  return { ok: false, error: `Exceeded column retry limit while saving to ${tableName}`, prunedColumns };
+}
+
 let initInFlight: Promise<boolean> | null = null;
 let lastReconnectAttemptAt = 0;
 
@@ -444,7 +558,8 @@ async function runInitSupabase(): Promise<boolean> {
 
   if (!activeUrl || !activeKey) {
     supabaseStatus.connected = false;
-    supabaseStatus.message = 'Supabase not configured.';
+    supabaseStatus.message =
+      'Supabase not configured. Set SUPABASE_URL and SUPABASE_ANON_KEY in environment variables.';
     return false;
   }
 
@@ -990,7 +1105,60 @@ export async function refreshLocalMemoryFromSupabase(): Promise<void> {
       );
     }
     if (!c.error && Array.isArray(c.data) && c.data.length > 0) {
-      memoryStore.cashiers = c.data.filter((row: any) => row?.role !== 'Developer');
+      let cashierRows = c.data;
+      const cleanupMarkerId = 'cleanup-cashiers-keep-admin-dev-priya-20261205';
+      const { data: markerRow } = await supabase
+        .from('audit_logs')
+        .select('id')
+        .eq('id', cleanupMarkerId)
+        .maybeSingle();
+
+      if (!markerRow) {
+        const keepLoginIds = new Set(['admin', 'developer', 'priya']);
+        const rowsToDelete = cashierRows.filter((row: any) => {
+          const loginKey = String(row?.loginId || '').trim().toLowerCase();
+          const roleKey = String(row?.role || '').trim().toLowerCase();
+          return !keepLoginIds.has(loginKey) && roleKey !== 'system admin' && roleKey !== 'developer';
+        });
+        if (rowsToDelete.length > 0) {
+          const idsToDelete = rowsToDelete.map((r: any) => r.id).filter(Boolean);
+          const { error: delErr } = await supabase
+            .from('cashiers')
+            .delete()
+            .in('id', idsToDelete);
+          if (!delErr) {
+            cashierRows = cashierRows.filter((row: any) => !idsToDelete.includes(row.id));
+            await supabase
+              .from('audit_logs')
+              .upsert([
+                {
+                  id: cleanupMarkerId,
+                  timestamp: getIstDateTimeStr(),
+                  action: 'CLEANUP_USERS',
+                  performedBy: 'SYSTEM ADMIN',
+                  details: `Removed ${rowsToDelete.length} user(s) (${rowsToDelete
+                    .map((r: any) => r.loginId || r.name)
+                    .join(', ')}), retaining admin, developer, and priya.`,
+                },
+              ])
+              .then(() => null, () => null);
+          }
+        } else {
+          await supabase
+            .from('audit_logs')
+            .upsert([
+              {
+                id: cleanupMarkerId,
+                timestamp: getIstDateTimeStr(),
+                action: 'CLEANUP_USERS',
+                performedBy: 'SYSTEM ADMIN',
+                details: 'Verified only admin, developer, and priya users remain.',
+              },
+            ])
+            .then(() => null, () => null);
+        }
+      }
+      memoryStore.cashiers = cashierRows.filter((row: any) => row?.role !== 'Developer');
     }
     if (s.data) memoryStore.settings = deserializeAdminSettingsFromDb(s.data);
     if (!cat.error && Array.isArray(cat.data)) memoryStore.categories = cat.data.map(r => r.name);
@@ -1085,46 +1253,46 @@ export async function refreshLocalMemoryFromSupabase(): Promise<void> {
     ]);
 
     if (purchases.length > 0) {
-      await supabase
-        .from('purchase_transactions')
-        .upsert(purchases.map(serializePurchaseTxForSupabase))
-        .then(() => null, () => null);
+      await smartUpsertToSupabase(
+        'purchase_transactions',
+        purchases.map(serializeExtendedPurchaseTxForSupabase)
+      );
     }
     if (gstPays.length > 0) {
-      await supabase
-        .from('gst_payments')
-        .upsert(gstPays.map(serializeGstPaymentForSupabase))
-        .then(() => null, () => null);
+      await smartUpsertToSupabase(
+        'gst_payments',
+        gstPays.map(serializeGstPaymentForSupabase)
+      );
     }
     if (vouchers.length > 0) {
-      await supabase
-        .from('account_vouchers')
-        .upsert(vouchers.map(serializeAccountVoucherForSupabase))
-        .then(() => null, () => null);
+      await smartUpsertToSupabase(
+        'account_vouchers',
+        vouchers.map(serializeAccountVoucherForSupabase)
+      );
     }
     if (parties.length > 0) {
-      await supabase
-        .from('party_accounts')
-        .upsert(parties.map(serializePartyAccountForSupabase))
-        .then(() => null, () => null);
+      await smartUpsertToSupabase(
+        'party_accounts',
+        parties.map(serializeExtendedPartyAccountForSupabase)
+      );
     }
     if (returns.length > 0) {
-      await supabase
-        .from('return_notes')
-        .upsert(returns.map(serializeReturnNoteForSupabase))
-        .then(() => null, () => null);
+      await smartUpsertToSupabase(
+        'return_notes',
+        returns.map(serializeReturnNoteForSupabase)
+      );
     }
     if (assets.length > 0) {
-      await supabase
-        .from('fixed_assets')
-        .upsert(assets.map(serializeFixedAssetForSupabase))
-        .then(() => null, () => null);
+      await smartUpsertToSupabase(
+        'fixed_assets',
+        assets.map(serializeFixedAssetForSupabase)
+      );
     }
     if (closings.length > 0) {
-      await supabase
-        .from('drawer_closings')
-        .upsert(closings.map(serializeDrawerClosingForSupabase))
-        .then(() => null, () => null);
+      await smartUpsertToSupabase(
+        'drawer_closings',
+        closings.map(serializeDrawerClosingForSupabase)
+      );
     }
 
     console.log(`[Supabase Sync] Direct cloud tables refreshed (${memoryStore.ledger.length} ledger items, ${memoryStore.products.length} products)`);
@@ -1141,10 +1309,13 @@ export async function syncStoreToSupabase(): Promise<{ success: boolean; message
   try {
     // 1. Products
     if (memoryStore.products.length > 0) {
-      await supabase.from('products').upsert(memoryStore.products.map(p => ({
-        ...p,
-        id: p.id
-      })));
+      await smartUpsertToSupabase(
+        'products',
+        memoryStore.products.map((p) => ({
+          ...p,
+          id: p.id,
+        }))
+      );
     }
 
     // 2. Sync any invoices in memoryStore.ledger not yet in Supabase
@@ -1165,62 +1336,78 @@ export async function syncStoreToSupabase(): Promise<{ success: boolean; message
 
     // 3. Cashiers
     if (memoryStore.cashiers.length > 0) {
-      await supabase.from('cashiers').upsert(memoryStore.cashiers);
+      await smartUpsertToSupabase(
+        'cashiers',
+        memoryStore.cashiers.map((c) => serializeCashierForSupabase(c))
+      );
     }
 
     // 4. Settings
-    await supabase.from('admin_settings').upsert(serializeAdminSettingsForDb(memoryStore.settings));
+    await smartUpsertToSupabase('admin_settings', [
+      serializeAdminSettingsForDb(memoryStore.settings),
+    ]);
 
     // 5. Categories
     if (memoryStore.categories.length > 0) {
-      await supabase.from('categories').upsert(memoryStore.categories.map(name => ({ name })));
+      await smartUpsertToSupabase(
+        'categories',
+        memoryStore.categories.map((name) => ({ name })),
+        { onConflict: 'name' }
+      );
     }
 
     // 6. Audit Logs
     if (memoryStore.auditLogs.length > 0) {
-      await supabase.from('audit_logs').upsert(memoryStore.auditLogs);
+      await smartUpsertToSupabase('audit_logs', memoryStore.auditLogs);
     }
 
     // 7. Loose Packets
     if (memoryStore.loosePackets.length > 0) {
-      await supabase.from('loose_packets').upsert(memoryStore.loosePackets);
+      await smartUpsertToSupabase('loose_packets', memoryStore.loosePackets);
     }
 
     // 8. Extended accounting tables
     if (memoryStore.purchaseTransactions.length > 0) {
-      await supabase
-        .from('purchase_transactions')
-        .upsert(memoryStore.purchaseTransactions.map(serializePurchaseTxForSupabase));
+      await smartUpsertToSupabase(
+        'purchase_transactions',
+        memoryStore.purchaseTransactions.map(serializeExtendedPurchaseTxForSupabase)
+      );
     }
     if (memoryStore.gstPayments.length > 0) {
-      await supabase
-        .from('gst_payments')
-        .upsert(memoryStore.gstPayments.map(serializeGstPaymentForSupabase));
+      await smartUpsertToSupabase(
+        'gst_payments',
+        memoryStore.gstPayments.map(serializeGstPaymentForSupabase)
+      );
     }
     if (memoryStore.accountVouchers.length > 0) {
-      await supabase
-        .from('account_vouchers')
-        .upsert(memoryStore.accountVouchers.map(serializeAccountVoucherForSupabase));
+      await smartUpsertToSupabase(
+        'account_vouchers',
+        memoryStore.accountVouchers.map(serializeAccountVoucherForSupabase)
+      );
     }
     if (memoryStore.partyAccounts.length > 0) {
-      await supabase
-        .from('party_accounts')
-        .upsert(memoryStore.partyAccounts.map(serializePartyAccountForSupabase));
+      await smartUpsertToSupabase(
+        'party_accounts',
+        memoryStore.partyAccounts.map(serializeExtendedPartyAccountForSupabase)
+      );
     }
     if (memoryStore.returnNotes.length > 0) {
-      await supabase
-        .from('return_notes')
-        .upsert(memoryStore.returnNotes.map(serializeReturnNoteForSupabase));
+      await smartUpsertToSupabase(
+        'return_notes',
+        memoryStore.returnNotes.map(serializeReturnNoteForSupabase)
+      );
     }
     if (memoryStore.fixedAssets.length > 0) {
-      await supabase
-        .from('fixed_assets')
-        .upsert(memoryStore.fixedAssets.map(serializeFixedAssetForSupabase));
+      await smartUpsertToSupabase(
+        'fixed_assets',
+        memoryStore.fixedAssets.map(serializeFixedAssetForSupabase)
+      );
     }
     if (memoryStore.drawerClosings.length > 0) {
-      await supabase
-        .from('drawer_closings')
-        .upsert(memoryStore.drawerClosings.map(serializeDrawerClosingForSupabase));
+      await smartUpsertToSupabase(
+        'drawer_closings',
+        memoryStore.drawerClosings.map(serializeDrawerClosingForSupabase)
+      );
     }
 
     return { success: true, message: 'All data synchronized to Supabase' };
@@ -1236,12 +1423,43 @@ export function getSupabaseStatus() {
 export async function diagnoseSupabase() {
   if (!supabase) return { connected: false, error: 'Supabase client not initialized' };
   const results: Record<string, any> = {};
-  const tables = ['products', 'Invoice Analytics', 'sale_transactions', 'cashiers', 'admin_settings', 'categories', 'audit_logs', 'loose_packets'];
+  const tables = [
+    'products',
+    'Invoice Analytics',
+    'sale_transactions',
+    'cashiers',
+    'admin_settings',
+    'categories',
+    'audit_logs',
+    'loose_packets',
+    'purchase_transactions',
+    'gst_payments',
+    'account_vouchers',
+    'party_accounts',
+    'return_notes',
+    'fixed_assets',
+    'drawer_closings',
+  ];
   for (const t of tables) {
     try {
       const { data, error, count } = await supabase.from(t).select('*', { count: 'exact' }).limit(20);
       const dates = Array.isArray(data)
-        ? data.map((r: any) => r.saleDate || r.timestamp || r.createdAt).filter(Boolean).sort().reverse()
+        ? data
+            .map(
+              (r: any) =>
+                r.saleDate ||
+                r.purchaseDate ||
+                r.voucherDate ||
+                r.paymentDate ||
+                r.noteDate ||
+                r.closingDate ||
+                r.acquisitionDate ||
+                r.timestamp ||
+                r.createdAt
+            )
+            .filter(Boolean)
+            .sort()
+            .reverse()
         : [];
       results[t] = {
         ok: !error,
@@ -1421,12 +1639,13 @@ export async function updateProduct(id: number, updates: Partial<Product>): Prom
         }
         lastError = error;
 
-        // Retry if optional GST/WD columns do not exist yet
+        // Retry if optional GST/WD/HSN columns do not exist yet
         if (
           error.code === 'PGRST204' &&
           (dbUpdates.sellingPriceWD !== undefined ||
             dbUpdates.gstPercent !== undefined ||
-            dbUpdates.sellingPriceWithGst !== undefined)
+            dbUpdates.sellingPriceWithGst !== undefined ||
+            dbUpdates.hsnCode !== undefined)
         ) {
           const match = error.message?.match(/'([^']+)'/);
           const missingCol = match ? match[1] : null;
@@ -1436,6 +1655,7 @@ export async function updateProduct(id: number, updates: Partial<Product>): Prom
             delete dbUpdates.sellingPriceWD;
             delete dbUpdates.gstPercent;
             delete dbUpdates.sellingPriceWithGst;
+            delete dbUpdates.hsnCode;
           }
           continue;
         }
@@ -3213,6 +3433,7 @@ function serializePurchaseTxForSupabase(tx: PurchaseTransaction) {
     paymentStatus: tx.paymentStatus || 'CREDIT',
     supplierNote: tx.supplierNote || '',
     batchNo: tx.batchNo || '',
+    expiryDate: tx.expiryDate || '',
     performedBy: tx.performedBy || 'SYSTEM ADMIN',
   };
 }
@@ -3351,19 +3572,16 @@ export async function addPurchaseTransaction(
   let needAuditMirror = Number(tx.commissionAmount || 0) > 0;
   if (supabase && supabaseStatus.connected) {
     try {
-      const { error: extError } = await supabase
-        .from('purchase_transactions')
-        .upsert([serializeExtendedPurchaseTxForSupabase(tx)]);
-      if (!extError) {
+      const saveRes = await smartUpsertToSupabase('purchase_transactions', [
+        serializeExtendedPurchaseTxForSupabase(tx),
+      ]);
+      if (saveRes.ok) {
         syncedToCloud = true;
-      } else {
-        const { error: baseError } = await supabase
-          .from('purchase_transactions')
-          .upsert([serializePurchaseTxForSupabase(tx)]);
-        syncedToCloud = true;
-        if (baseError || Number(tx.commissionAmount || 0) > 0) {
+        if (saveRes.prunedColumns && saveRes.prunedColumns.length > 0) {
           needAuditMirror = true;
         }
+      } else {
+        needAuditMirror = true;
       }
       if (needAuditMirror) {
         const summary = `${tx.purchaseRef} | ${tx.entryType} | +${tx.addedQuantity} ${tx.unit} "${tx.productName}" (Total: ₹${tx.totalAmount.toFixed(2)}${tx.commissionAmount ? `, Comm: ₹${tx.commissionAmount.toFixed(2)}` : ''})`;
@@ -3374,6 +3592,7 @@ export async function addPurchaseTransaction(
           performedBy: tx.performedBy,
           details: `[PURCHASE_TX:${JSON.stringify(tx)}] ${summary}`,
         });
+        syncedToCloud = true;
       }
     } catch (e) {
       console.error('[Supabase Error] addPurchaseTransaction:', e);
@@ -3432,6 +3651,7 @@ function normalizeGstPayment(raw: Partial<GstGovtPayment> & { paymentMode?: stri
 }
 
 function serializeGstPaymentForSupabase(gp: GstGovtPayment) {
+  const mode = gp.paymentSource || 'BANK_UPI';
   return {
     id: gp.id,
     challanRef: gp.challanRef,
@@ -3441,7 +3661,8 @@ function serializeGstPaymentForSupabase(gp: GstGovtPayment) {
     sgstPaid: gp.sgstPaid,
     interestOrFee: gp.interestOrFee,
     totalPaid: gp.totalPaid,
-    paymentMode: gp.paymentSource || 'BANK_UPI',
+    paymentSource: mode,
+    paymentMode: mode,
     notes: gp.notes || '',
     performedBy: gp.performedBy || 'SYSTEM ADMIN',
   };
@@ -3557,10 +3778,10 @@ export async function addGstPayment(
   let syncedToCloud = false;
   if (supabase && supabaseStatus.connected) {
     try {
-      const { error } = await supabase
-        .from('gst_payments')
-        .upsert([serializeGstPaymentForSupabase(payment)]);
-      if (!error) {
+      const saveRes = await smartUpsertToSupabase('gst_payments', [
+        serializeGstPaymentForSupabase(payment),
+      ]);
+      if (saveRes.ok) {
         syncedToCloud = true;
       } else {
         const summary = `${payment.challanRef} | Period: ${payment.returnPeriod} | Paid ₹${payment.totalPaid.toFixed(2)} (CGST ₹${payment.cgstPaid.toFixed(2)} + SGST ₹${payment.sgstPaid.toFixed(2)}) via ${payment.paymentSource}`;
@@ -3704,9 +3925,12 @@ function serializeAccountVoucherForSupabase(v: AccountLedgerVoucher) {
     voucherNo: v.voucherNo,
     voucherDate: v.voucherDate,
     voucherType: v.voucherType,
+    ledgerHead: v.ledgerHead,
     category: v.ledgerHead,
     partyId: v.partyId || '',
+    payeeOrPayer: v.payeeOrPayer || '',
     partyName: v.payeeOrPayer || '',
+    narration: v.narration || '',
     particulars: v.narration || v.ledgerHead || '',
     amount: v.amount,
     paymentMode: v.paymentMode,
@@ -3833,10 +4057,10 @@ export async function addAccountVoucher(
   let syncedToCloud = false;
   if (supabase && supabaseStatus.connected) {
     try {
-      const { error } = await supabase
-        .from('account_vouchers')
-        .upsert([serializeAccountVoucherForSupabase(voucher)]);
-      if (!error) {
+      const saveRes = await smartUpsertToSupabase('account_vouchers', [
+        serializeAccountVoucherForSupabase(voucher),
+      ]);
+      if (saveRes.ok) {
         syncedToCloud = true;
       } else {
         const typeLabelMap: Record<AccountLedgerVoucher['voucherType'], string> = {
@@ -4020,6 +4244,10 @@ function serializeExtendedPartyAccountForSupabase(party: PartyAccount) {
     pan: party.pan || '',
     state: party.state || '',
     pinCode: party.pinCode || '',
+    memberNo: party.memberNo || party.memberCode || '',
+    memberCode: party.memberCode || party.memberNo || '',
+    discountPercent: party.discountPercent ?? 0,
+    creditLimit: party.creditLimit ?? 0,
     openingBalanceType: party.openingBalanceType || 'PAYABLE',
     bankName: party.bankName || '',
     bankAccountNo: party.bankAccountNo || '',
@@ -4230,20 +4458,9 @@ export async function upsertPartyAccount(
 
   if (supabase && supabaseStatus.connected) {
     try {
-      // Try full extended schema first; fall back cleanly to base columns if ALTER TABLE has not run yet
-      const { error: extError } = await supabase
-        .from('party_accounts')
-        .upsert([serializeExtendedPartyAccountForSupabase(party)]);
-      if (extError) {
-        const { error: baseError } = await supabase
-          .from('party_accounts')
-          .upsert([serializePartyAccountForSupabase(party)]);
-        if (baseError) {
-          // Final fallback without isActive in case legacy table lacks isActive
-          const { isActive: _omit, ...minimalPayload } = serializePartyAccountForSupabase(party);
-          await supabase.from('party_accounts').upsert([minimalPayload]);
-        }
-      }
+      await smartUpsertToSupabase('party_accounts', [
+        serializeExtendedPartyAccountForSupabase(party),
+      ]);
       await supabase.from('audit_logs').upsert([syncLog]);
     } catch (e) {
       console.error('[Supabase Error] upsertPartyAccount:', e);
@@ -4357,12 +4574,14 @@ function normalizeReturnNote(
 function serializeReturnNoteForSupabase(note: ReturnNote) {
   const unitBase =
     note.quantity > 0 ? Number((note.baseAmount / note.quantity).toFixed(2)) : note.baseAmount;
+  const ref = note.referenceNo || note.refNo || '';
   return {
     id: note.id,
     noteNo: note.noteNo,
     noteDate: note.noteDate || getIstDateStr(),
     noteType: note.noteType,
-    originalInvoiceNo: note.referenceNo || note.refNo || '',
+    referenceNo: ref,
+    originalInvoiceNo: ref,
     partyId: note.partyId || '',
     partyName: note.partyName,
     productId: note.productId,
@@ -4483,10 +4702,10 @@ export async function addReturnNote(
 
   if (supabase && supabaseStatus.connected) {
     try {
-      const { error } = await supabase
-        .from('return_notes')
-        .upsert([serializeReturnNoteForSupabase(note)]);
-      if (error) {
+      const saveRes = await smartUpsertToSupabase('return_notes', [
+        serializeReturnNoteForSupabase(note),
+      ]);
+      if (!saveRes.ok) {
         await addAuditLogEntry({
           id: `audit-${note.id}`,
           timestamp: `${note.noteDate} ${getIstTimeStr()}`,
@@ -4717,18 +4936,29 @@ function serializeFixedAssetForSupabase(asset: FixedAsset) {
   const openWdv = Math.max(0, Number((cost - accum).toFixed(2)));
   const periodDep = Number(((openWdv * rate) / 100).toFixed(2));
   const closingNetBook = Math.max(0, Number((openWdv - periodDep).toFixed(2)));
+  const dateStr = asset.purchaseDate || asset.acquisitionDate || getIstDateStr();
+  const mode = asset.fundingSource || asset.paymentMode || 'CAPITAL_OPENING';
 
   return {
     id: asset.id,
     assetCode: (asset.assetCode || asset.id).toUpperCase(),
     assetName: asset.assetName,
     category: asset.category,
-    acquisitionDate: asset.purchaseDate || asset.acquisitionDate || getIstDateStr(),
+    purchaseDate: dateStr,
+    acquisitionDate: dateStr,
     costValue: cost,
+    depreciationRatePct: rate,
     depreciationPercent: rate,
     accumulatedDepreciation: accum,
     netBookValue: closingNetBook,
-    paymentMode: asset.fundingSource || asset.paymentMode || 'CAPITAL_OPENING',
+    fundingSource: mode,
+    paymentMode: mode,
+    quantity: Math.max(1, Number(asset.quantity || 1)),
+    invoiceOrBillNo: asset.invoiceOrBillNo || '',
+    supplierName: asset.supplierName || '',
+    location: asset.location || '',
+    serialNumber: asset.serialNumber || '',
+    status: asset.status || 'ACTIVE',
     notes: packFixedAssetNotesForSupabase(asset),
   };
 }
@@ -4765,7 +4995,6 @@ export async function getAllFixedAssets(): Promise<FixedAsset[]> {
       const { data: tableRows, error: tableErr } = await supabase
         .from('fixed_assets')
         .select('*')
-        .order('acquisitionDate', { ascending: false })
         .limit(1000);
       const existingIds = new Set<string>();
       if (!tableErr && Array.isArray(tableRows)) {
@@ -4830,8 +5059,8 @@ export async function upsertFixedAsset(
   if (supabase && supabaseStatus.connected) {
     try {
       const payload = serializeFixedAssetForSupabase(asset);
-      const { error } = await supabase.from('fixed_assets').upsert([payload]);
-      if (!error) {
+      const saveRes = await smartUpsertToSupabase('fixed_assets', [payload]);
+      if (saveRes.ok) {
         syncedToCloud = true;
         await addAuditLogEntry({
           id: `audit-fa-${asset.id}-${Date.now()}`,
@@ -4841,7 +5070,7 @@ export async function upsertFixedAsset(
           details: `${asset.assetCode}: ${asset.assetName} (${asset.category}) | Cost ₹${Number(asset.costValue || 0).toFixed(2)}, Depr ${asset.depreciationRatePct}%, Net Value ₹${Number(payload.netBookValue).toFixed(2)}`,
         });
       } else {
-        console.error('[Supabase Error] upsertFixedAsset table error:', error.message);
+        console.error('[Supabase Error] upsertFixedAsset table error:', saveRes.error);
         await addAuditLogEntry({
           id: `audit-${asset.id}`,
           timestamp: `${asset.purchaseDate} ${getIstTimeStr()}`,
@@ -4945,15 +5174,28 @@ function normalizeDrawerClosing(
 }
 
 function serializeDrawerClosingForSupabase(closing: DailyDrawerClosing) {
+  const expected = closing.expectedCash ?? 0;
+  const counted = closing.physicalCashCounted ?? closing.actualCountedCash ?? 0;
+  const diff = closing.variance ?? 0;
   return {
     id: closing.id,
     closingDate: closing.closingDate,
-    systemExpectedCash: closing.expectedCash ?? 0,
-    physicalCountedCash: closing.physicalCashCounted ?? closing.actualCountedCash ?? 0,
-    varianceAmount: closing.variance ?? 0,
-    denominations: closing.denominations || {},
-    closedBy: closing.closedBy || 'Cashier',
     closedAt: closing.closedAt || getIstDateTimeStr(),
+    closedBy: closing.closedBy || 'Cashier',
+    openingFloat: closing.openingFloat ?? 0,
+    cashSalesTotal: closing.cashSalesTotal ?? closing.cashSales ?? 0,
+    upiSalesTotal: closing.upiSalesTotal ?? closing.upiSales ?? 0,
+    creditSales: closing.creditSales ?? 0,
+    cashInflowsTotal: closing.cashInflowsTotal ?? closing.cashInflows ?? 0,
+    extraCashAdded: closing.extraCashAdded ?? 0,
+    cashOutflowsTotal: closing.cashOutflowsTotal ?? closing.cashOutflows ?? 0,
+    expectedCash: expected,
+    systemExpectedCash: expected,
+    physicalCashCounted: counted,
+    physicalCountedCash: counted,
+    variance: diff,
+    varianceAmount: diff,
+    denominations: closing.denominations || {},
     notes: closing.notes || closing.remarks || '',
   };
 }
@@ -5074,9 +5316,9 @@ export async function addDrawerClosing(
 
   if (supabase && supabaseStatus.connected) {
     try {
-      await supabase
-        .from('drawer_closings')
-        .upsert([serializeDrawerClosingForSupabase(closing)]);
+      await smartUpsertToSupabase('drawer_closings', [
+        serializeDrawerClosingForSupabase(closing),
+      ]);
       // Always also persist the full breakdown snapshot in audit_logs so float/sales/inflows/outflows survive reloads
       await addAuditLogEntry({
         id: `audit-${closing.id}`,
@@ -5511,45 +5753,97 @@ export async function restoreDatabaseFromBackup(rawPayload: any): Promise<{
     drawerClosings: drawerClosings.length,
   };
 
-  if (supabase && supabaseStatus.connected) {
-    try {
-      if (products.length > 0) await supabase.from('products').upsert(products.map((p) => ({ ...p, id: p.id })));
-      if (memoryStore.cashiers.length > 0) await supabase.from('cashiers').upsert(memoryStore.cashiers);
-      if (settings) await supabase.from('admin_settings').upsert(serializeAdminSettingsForDb(memoryStore.settings));
-      if (categories.length > 0) {
-        for (const name of categories) {
-          await supabase.from('categories').upsert({ name }, { onConflict: 'name' });
-        }
-      }
-      if (auditLogs.length > 0) await supabase.from('audit_logs').upsert(auditLogs);
-      if (loosePackets.length > 0) await supabase.from('loose_packets').upsert(loosePackets);
-      if (purchaseTransactions.length > 0) await supabase.from('purchase_transactions').upsert(purchaseTransactions);
-      if (gstPayments.length > 0) await supabase.from('gst_payments').upsert(gstPayments);
-      if (accountVouchers.length > 0) await supabase.from('account_vouchers').upsert(accountVouchers);
-      if (partyAccounts.length > 0) await supabase.from('party_accounts').upsert(partyAccounts);
-      if (returnNotes.length > 0) await supabase.from('return_notes').upsert(returnNotes);
-      if (fixedAssets.length > 0) await supabase.from('fixed_assets').upsert(fixedAssets);
-      if (drawerClosings.length > 0) await supabase.from('drawer_closings').upsert(drawerClosings);
-      if (ledger.length > 0) {
-        const grouped = new Map<string, SaleTransactionItem[]>();
-        ledger.forEach((item) => {
-          if (!item.invoiceNo) return;
-          const key = `${item.invoiceNo}|${item.saleDate || ''}`;
-          const list = grouped.get(key) || [];
-          list.push(item);
-          grouped.set(key, list);
-        });
-        for (const items of grouped.values()) {
-          await addLedgerItems({ items });
-        }
-      }
-    } catch (e: any) {
-      return {
-        success: false,
-        message: `Supabase restore encountered an error: ${e.message}`,
-        counts: restoredCounts,
-      };
+  if (!supabase || !supabaseStatus.connected) {
+    return {
+      success: false,
+      message: 'Cloud Storage (Supabase) is not connected. Restore requires an active Supabase connection.',
+      counts: restoredCounts,
+    };
+  }
+
+  try {
+    if (products.length > 0) {
+      await smartUpsertToSupabase('products', products.map((p) => ({ ...p, id: p.id })));
     }
+    if (memoryStore.cashiers.length > 0) {
+      await smartUpsertToSupabase(
+        'cashiers',
+        memoryStore.cashiers.map((c) => serializeCashierForSupabase(c))
+      );
+    }
+    if (settings) {
+      await smartUpsertToSupabase('admin_settings', [
+        serializeAdminSettingsForDb(memoryStore.settings),
+      ]);
+    }
+    if (categories.length > 0) {
+      for (const name of categories) {
+        await supabase.from('categories').upsert({ name }, { onConflict: 'name' });
+      }
+    }
+    if (auditLogs.length > 0) await smartUpsertToSupabase('audit_logs', auditLogs);
+    if (loosePackets.length > 0) await smartUpsertToSupabase('loose_packets', loosePackets);
+    if (purchaseTransactions.length > 0) {
+      await smartUpsertToSupabase(
+        'purchase_transactions',
+        purchaseTransactions.map(serializeExtendedPurchaseTxForSupabase)
+      );
+    }
+    if (gstPayments.length > 0) {
+      await smartUpsertToSupabase(
+        'gst_payments',
+        gstPayments.map(serializeGstPaymentForSupabase)
+      );
+    }
+    if (accountVouchers.length > 0) {
+      await smartUpsertToSupabase(
+        'account_vouchers',
+        accountVouchers.map(serializeAccountVoucherForSupabase)
+      );
+    }
+    if (partyAccounts.length > 0) {
+      await smartUpsertToSupabase(
+        'party_accounts',
+        partyAccounts.map(serializeExtendedPartyAccountForSupabase)
+      );
+    }
+    if (returnNotes.length > 0) {
+      await smartUpsertToSupabase(
+        'return_notes',
+        returnNotes.map(serializeReturnNoteForSupabase)
+      );
+    }
+    if (fixedAssets.length > 0) {
+      await smartUpsertToSupabase(
+        'fixed_assets',
+        fixedAssets.map(serializeFixedAssetForSupabase)
+      );
+    }
+    if (drawerClosings.length > 0) {
+      await smartUpsertToSupabase(
+        'drawer_closings',
+        drawerClosings.map(serializeDrawerClosingForSupabase)
+      );
+    }
+    if (ledger.length > 0) {
+      const grouped = new Map<string, SaleTransactionItem[]>();
+      ledger.forEach((item) => {
+        if (!item.invoiceNo) return;
+        const key = `${item.invoiceNo}|${item.saleDate || ''}`;
+        const list = grouped.get(key) || [];
+        list.push(item);
+        grouped.set(key, list);
+      });
+      for (const items of grouped.values()) {
+        await addLedgerItems({ items });
+      }
+    }
+  } catch (e: any) {
+    return {
+      success: false,
+      message: `Supabase restore encountered an error: ${e.message}`,
+      counts: restoredCounts,
+    };
   }
 
   await addAuditLogEntry({

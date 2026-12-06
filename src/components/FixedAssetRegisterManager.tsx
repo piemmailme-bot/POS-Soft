@@ -31,19 +31,42 @@ import { CashDrawerBalanceBanner, useCashDrawerGuard } from './CashDrawerGuardCo
 export const SUPABASE_FIXED_ASSETS_TABLE_SQL = `-- Database PostgreSQL Table Schema for Fixed Asset Register
 CREATE TABLE IF NOT EXISTS public.fixed_assets (
   id TEXT PRIMARY KEY,
-  "assetCode" TEXT NOT NULL,
+  "assetCode" TEXT DEFAULT '',
   "assetName" TEXT NOT NULL,
   category TEXT NOT NULL,
-  "acquisitionDate" TEXT NOT NULL,
-  "costValue" NUMERIC DEFAULT 0,
-  "depreciationPercent" NUMERIC DEFAULT 10,
-  "accumulatedDepreciation" NUMERIC DEFAULT 0,
+  "purchaseDate" TEXT DEFAULT '',
+  "acquisitionDate" TEXT DEFAULT '',
+  "costValue" NUMERIC NOT NULL DEFAULT 0,
+  "depreciationRatePct" NUMERIC NOT NULL DEFAULT 10,
+  "depreciationPercent" NUMERIC NOT NULL DEFAULT 10,
+  "accumulatedDepreciation" NUMERIC NOT NULL DEFAULT 0,
   "netBookValue" NUMERIC DEFAULT 0,
+  "fundingSource" TEXT DEFAULT 'CAPITAL_OPENING',
   "paymentMode" TEXT DEFAULT 'CAPITAL_OPENING',
+  quantity INTEGER DEFAULT 1,
+  "invoiceOrBillNo" TEXT DEFAULT '',
+  "supplierName" TEXT DEFAULT '',
+  location TEXT DEFAULT '',
+  "serialNumber" TEXT DEFAULT '',
+  status TEXT DEFAULT 'ACTIVE',
   notes TEXT DEFAULT ''
 );
 
-ALTER TABLE public.fixed_assets Disable ROW LEVEL SECURITY;`;
+ALTER TABLE public.fixed_assets ADD COLUMN IF NOT EXISTS "assetCode" TEXT DEFAULT '';
+ALTER TABLE public.fixed_assets ADD COLUMN IF NOT EXISTS "purchaseDate" TEXT DEFAULT '';
+ALTER TABLE public.fixed_assets ADD COLUMN IF NOT EXISTS "acquisitionDate" TEXT DEFAULT '';
+ALTER TABLE public.fixed_assets ADD COLUMN IF NOT EXISTS "depreciationRatePct" NUMERIC DEFAULT 10;
+ALTER TABLE public.fixed_assets ADD COLUMN IF NOT EXISTS "depreciationPercent" NUMERIC DEFAULT 10;
+ALTER TABLE public.fixed_assets ADD COLUMN IF NOT EXISTS "netBookValue" NUMERIC DEFAULT 0;
+ALTER TABLE public.fixed_assets ADD COLUMN IF NOT EXISTS "fundingSource" TEXT DEFAULT 'CAPITAL_OPENING';
+ALTER TABLE public.fixed_assets ADD COLUMN IF NOT EXISTS "paymentMode" TEXT DEFAULT 'CAPITAL_OPENING';
+ALTER TABLE public.fixed_assets ADD COLUMN IF NOT EXISTS quantity INTEGER DEFAULT 1;
+ALTER TABLE public.fixed_assets ADD COLUMN IF NOT EXISTS "invoiceOrBillNo" TEXT DEFAULT '';
+ALTER TABLE public.fixed_assets ADD COLUMN IF NOT EXISTS "supplierName" TEXT DEFAULT '';
+ALTER TABLE public.fixed_assets ADD COLUMN IF NOT EXISTS location TEXT DEFAULT '';
+ALTER TABLE public.fixed_assets ADD COLUMN IF NOT EXISTS "serialNumber" TEXT DEFAULT '';
+ALTER TABLE public.fixed_assets ADD COLUMN IF NOT EXISTS status TEXT DEFAULT 'ACTIVE';
+NOTIFY pgrst, 'reload schema';`;
 
 export const FIXED_ASSET_CATEGORIES: {
   value: string;
@@ -136,8 +159,20 @@ export const FixedAssetRegisterManager: React.FC<FixedAssetRegisterManagerProps>
     type: 'success' | 'error';
     message: string;
   } | null>(null);
+  const [fieldErrors, setFieldErrors] = useState<Record<string, boolean>>({});
+  const [formValidationError, setFormValidationError] = useState<string | null>(null);
   const [showSqlModal, setShowSqlModal] = useState(false);
   const [copiedSql, setCopiedSql] = useState(false);
+
+  const clearFieldError = (fieldKey: string) => {
+    setFieldErrors((prev) => {
+      if (!prev[fieldKey]) return prev;
+      const next = { ...prev };
+      delete next[fieldKey];
+      return next;
+    });
+    setFormValidationError(null);
+  };
 
   // Filter states
   const [searchQuery, setSearchQuery] = useState('');
@@ -161,6 +196,8 @@ export const FixedAssetRegisterManager: React.FC<FixedAssetRegisterManagerProps>
     setSerialNumber('');
     setStatus('ACTIVE');
     setNotes('');
+    setFieldErrors({});
+    setFormValidationError(null);
   };
 
   const handleCategoryChange = (nextCat: string) => {
@@ -197,6 +234,8 @@ export const FixedAssetRegisterManager: React.FC<FixedAssetRegisterManagerProps>
     setSerialNumber(fa.serialNumber || '');
     setStatus(fa.status || 'ACTIVE');
     setNotes(fa.notes || '');
+    setFieldErrors({});
+    setFormValidationError(null);
     setFeedback(null);
   };
 
@@ -223,30 +262,122 @@ export const FixedAssetRegisterManager: React.FC<FixedAssetRegisterManagerProps>
     const saveHandler = onSaveFixedAsset || onAddFixedAsset;
     if (!saveHandler) return;
 
+    const cleanCode = assetCode.trim();
     const cleanName = assetName.trim();
-    const gross = r2(Number(costValue || 0));
-    if (!cleanName || gross <= 0) {
+    const cleanCategory = category.trim();
+    const cleanDate = purchaseDate.trim();
+    const cleanQtyRaw = quantity.trim();
+    const cleanCostRaw = costValue.trim();
+    const cleanAccumRaw = accumulatedDepreciation.trim();
+    const cleanRateRaw = depreciationRatePct.trim();
+    const cleanFunding = String(fundingSource || '').trim();
+    const cleanBillNo = invoiceOrBillNo.trim();
+    const cleanSupplier = supplierName.trim();
+    const cleanLocation = location.trim();
+    const cleanSerial = serialNumber.trim();
+    const cleanStatus = String(status || '').trim();
+    const cleanNotes = notes.trim();
+
+    const parsedQty = Number(cleanQtyRaw);
+    const gross = r2(Number(cleanCostRaw));
+    const parsedAccum = r2(Number(cleanAccumRaw));
+    const parsedRate = Number(cleanRateRaw);
+
+    const nextErrors: Record<string, boolean> = {};
+    const missingLabels: string[] = [];
+
+    if (!cleanCode) {
+      nextErrors.assetCode = true;
+      missingLabels.push('Asset Code / Tag');
+    }
+    if (!cleanName) {
+      nextErrors.assetName = true;
+      missingLabels.push('Asset Name / Description');
+    }
+    if (!cleanCategory) {
+      nextErrors.category = true;
+      missingLabels.push('Asset Category');
+    }
+    if (!cleanDate) {
+      nextErrors.purchaseDate = true;
+      missingLabels.push('Acquisition Date');
+    }
+    if (!cleanQtyRaw || !Number.isFinite(parsedQty) || parsedQty < 1 || !Number.isInteger(parsedQty)) {
+      nextErrors.quantity = true;
+      missingLabels.push('Qty (≥ 1)');
+    }
+    if (!cleanCostRaw || !Number.isFinite(gross) || gross <= 0) {
+      nextErrors.costValue = true;
+      missingLabels.push('Gross Original Cost Value (> ₹0)');
+    }
+    if (!cleanAccumRaw || !Number.isFinite(parsedAccum) || parsedAccum < 0) {
+      nextErrors.accumulatedDepreciation = true;
+      missingLabels.push('Prior / Opening Accum. Depr. (≥ 0)');
+    } else if (Number.isFinite(gross) && gross > 0 && parsedAccum > gross) {
+      nextErrors.accumulatedDepreciation = true;
+      missingLabels.push('Prior Accum. Depr. (cannot exceed Gross Cost)');
+    }
+    if (!cleanRateRaw || !Number.isFinite(parsedRate) || parsedRate < 0 || parsedRate > 100) {
+      nextErrors.depreciationRatePct = true;
+      missingLabels.push('Depr. Rate (0–100%)');
+    }
+    if (!cleanFunding) {
+      nextErrors.fundingSource = true;
+      missingLabels.push('Payment / Funding Source');
+    }
+    if (!cleanBillNo) {
+      nextErrors.invoiceOrBillNo = true;
+      missingLabels.push('Bill / Invoice No.');
+    }
+    if (!cleanSupplier) {
+      nextErrors.supplierName = true;
+      missingLabels.push('Supplier / Vendor Name');
+    }
+    if (!cleanLocation) {
+      nextErrors.location = true;
+      missingLabels.push('Location / Godown');
+    }
+    if (!cleanSerial) {
+      nextErrors.serialNumber = true;
+      missingLabels.push('Serial / Model No.');
+    }
+    if (!cleanStatus) {
+      nextErrors.status = true;
+      missingLabels.push('Status');
+    }
+    if (!cleanNotes) {
+      nextErrors.notes = true;
+      missingLabels.push('Remarks / Notes');
+    }
+
+    if (missingLabels.length > 0) {
+      const errorMsg = `All fields are mandatory before saving (enter "NA" if not applicable). Please fill: ${missingLabels.join(', ')}.`;
+      setFieldErrors(nextErrors);
+      setFormValidationError(errorMsg);
       setFeedback({
         type: 'error',
-        message: 'Please enter a valid Asset Name and Gross Cost Value greater than ₹0.',
+        message: errorMsg,
       });
       return;
     }
 
-    const rate = Math.max(0, Math.min(100, Number(depreciationRatePct || 0)));
-    const accum = Math.max(0, Math.min(gross, r2(Number(accumulatedDepreciation || 0))));
+    setFieldErrors({});
+    setFormValidationError(null);
+
+    const rate = Math.max(0, Math.min(100, parsedRate));
+    const accum = Math.max(0, Math.min(gross, parsedAccum));
     const openWdv = r2(Math.max(0, gross - accum));
     const currentDep = r2((openWdv * rate) / 100);
     const closingNet = r2(Math.max(0, openWdv - currentDep));
-    const finalCode = (assetCode.trim() || suggestedAssetCode).toUpperCase();
+    const finalCode = cleanCode.toUpperCase();
 
     const payload: Omit<FixedAsset, 'id'> & { id?: string } = {
       ...(editingId ? { id: editingId } : {}),
       assetCode: finalCode,
       assetName: cleanName,
-      category: category || 'Equipment',
-      purchaseDate: purchaseDate || todayStr,
-      acquisitionDate: purchaseDate || todayStr,
+      category: cleanCategory,
+      purchaseDate: cleanDate,
+      acquisitionDate: cleanDate,
       costValue: gross,
       purchaseCost: gross,
       depreciationRate: rate,
@@ -258,21 +389,21 @@ export const FixedAssetRegisterManager: React.FC<FixedAssetRegisterManagerProps>
       netBookValue: closingNet,
       fundingSource,
       paymentMode: fundingSource,
-      quantity: Math.max(1, parseInt(quantity || '1', 10) || 1),
-      supplierName: supplierName.trim(),
-      invoiceOrBillNo: invoiceOrBillNo.trim(),
-      location: location.trim(),
-      serialNumber: serialNumber.trim(),
+      quantity: Math.max(1, parsedQty),
+      supplierName: cleanSupplier,
+      invoiceOrBillNo: cleanBillNo,
+      location: cleanLocation,
+      serialNumber: cleanSerial,
       status,
-      notes: notes.trim(),
+      notes: cleanNotes,
     };
 
     if (!editingId && fundingSource === 'CASH' && gross > 0) {
       const okDrawer = await confirmCashPayment({
         amount: gross,
-        date: purchaseDate || todayStr,
+        date: cleanDate,
         purpose: `Fixed Asset purchase (${cleanName})`,
-        payee: supplierName.trim() || 'Fixed Asset Supplier',
+        payee: cleanSupplier,
       });
       if (!okDrawer) return;
     }
@@ -694,32 +825,47 @@ export const FixedAssetRegisterManager: React.FC<FixedAssetRegisterManagerProps>
                   : 'New Fixed Asset Entry (Saves Directly to Database fixed_assets Table)'}
               </h3>
             </div>
-            {editingId && (
-              <button
-                type="button"
-                onClick={resetForm}
-                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-amber-300 text-xs font-bold cursor-pointer"
-              >
-                <X className="w-3.5 h-3.5" />
-                <span>Cancel Edit</span>
-              </button>
-            )}
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="text-[11px] font-semibold text-amber-300 bg-slate-800/90 border border-amber-400/30 px-2.5 py-0.5 rounded-lg">
+                All fields mandatory (enter NA if not applicable)
+              </span>
+              {editingId && (
+                <button
+                  type="button"
+                  onClick={resetForm}
+                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-amber-300 text-xs font-bold cursor-pointer"
+                >
+                  <X className="w-3.5 h-3.5" />
+                  <span>Cancel Edit</span>
+                </button>
+              )}
+            </div>
           </div>
 
-          <form onSubmit={handleSubmit} className="p-5 space-y-4 text-xs">
+          <form onSubmit={handleSubmit} noValidate className="p-5 space-y-4 text-xs">
             {/* Row 1: Core Identification */}
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-12 gap-3.5">
               <div className="lg:col-span-2">
                 <label className="font-bold text-slate-700 flex items-center gap-1 mb-1">
                   <Tag className="w-3.5 h-3.5 text-slate-400" />
-                  <span>Asset Code / Tag</span>
+                  <span>
+                    Asset Code / Tag <span className="text-rose-600">*</span>
+                  </span>
                 </label>
                 <input
                   type="text"
+                  required
                   value={assetCode}
-                  onChange={(e) => setAssetCode(e.target.value.toUpperCase())}
-                  placeholder={suggestedAssetCode}
-                  className="w-full px-3 py-2 bg-slate-50 focus:bg-white border border-slate-300 rounded-lg font-mono-code font-bold text-slate-900 uppercase"
+                  onChange={(e) => {
+                    setAssetCode(e.target.value.toUpperCase());
+                    clearFieldError('assetCode');
+                  }}
+                  placeholder={`${suggestedAssetCode} or NA`}
+                  className={`w-full px-3 py-2 bg-slate-50 focus:bg-white border rounded-lg font-mono-code font-bold text-slate-900 uppercase ${
+                    fieldErrors.assetCode
+                      ? 'border-rose-500 ring-1 ring-rose-200 bg-rose-50/40'
+                      : 'border-slate-300'
+                  }`}
                 />
               </div>
 
@@ -731,9 +877,16 @@ export const FixedAssetRegisterManager: React.FC<FixedAssetRegisterManagerProps>
                   type="text"
                   required
                   value={assetName}
-                  onChange={(e) => setAssetName(e.target.value)}
-                  placeholder="e.g. Digital Platform Weighing Scale 100Kg"
-                  className="w-full px-3 py-2 bg-white border border-slate-300 rounded-lg font-semibold text-slate-900"
+                  onChange={(e) => {
+                    setAssetName(e.target.value);
+                    clearFieldError('assetName');
+                  }}
+                  placeholder="e.g. Digital Platform Weighing Scale 100Kg (or NA)"
+                  className={`w-full px-3 py-2 bg-white border rounded-lg font-semibold text-slate-900 ${
+                    fieldErrors.assetName
+                      ? 'border-rose-500 ring-1 ring-rose-200 bg-rose-50/40'
+                      : 'border-slate-300'
+                  }`}
                 />
               </div>
 
@@ -742,9 +895,17 @@ export const FixedAssetRegisterManager: React.FC<FixedAssetRegisterManagerProps>
                   Asset Category <span className="text-rose-600">*</span>
                 </label>
                 <select
+                  required
                   value={category}
-                  onChange={(e) => handleCategoryChange(e.target.value)}
-                  className="w-full px-3 py-2 bg-white border border-slate-300 rounded-lg font-semibold text-slate-900"
+                  onChange={(e) => {
+                    handleCategoryChange(e.target.value);
+                    clearFieldError('category');
+                  }}
+                  className={`w-full px-3 py-2 bg-white border rounded-lg font-semibold text-slate-900 ${
+                    fieldErrors.category
+                      ? 'border-rose-500 ring-1 ring-rose-200 bg-rose-50/40'
+                      : 'border-slate-300'
+                  }`}
                 >
                   {FIXED_ASSET_CATEGORIES.map((c) => (
                     <option key={c.value} value={c.value}>
@@ -757,26 +918,45 @@ export const FixedAssetRegisterManager: React.FC<FixedAssetRegisterManagerProps>
               <div className="lg:col-span-2">
                 <label className="font-bold text-slate-700 flex items-center gap-1 mb-1">
                   <Calendar className="w-3.5 h-3.5 text-slate-400" />
-                  <span>Acquisition Date *</span>
+                  <span>
+                    Acquisition Date <span className="text-rose-600">*</span>
+                  </span>
                 </label>
                 <input
                   type="date"
                   required
                   value={purchaseDate}
-                  onChange={(e) => setPurchaseDate(e.target.value)}
-                  className="w-full px-3 py-2 bg-white border border-slate-300 rounded-lg font-mono-code font-semibold text-slate-900"
+                  onChange={(e) => {
+                    setPurchaseDate(e.target.value);
+                    clearFieldError('purchaseDate');
+                  }}
+                  className={`w-full px-3 py-2 bg-white border rounded-lg font-mono-code font-semibold text-slate-900 ${
+                    fieldErrors.purchaseDate
+                      ? 'border-rose-500 ring-1 ring-rose-200 bg-rose-50/40'
+                      : 'border-slate-300'
+                  }`}
                 />
               </div>
 
               <div className="lg:col-span-1">
-                <label className="font-bold text-slate-700 block mb-1">Qty</label>
+                <label className="font-bold text-slate-700 block mb-1">
+                  Qty <span className="text-rose-600">*</span>
+                </label>
                 <input
                   type="number"
                   min="1"
                   step="1"
+                  required
                   value={quantity}
-                  onChange={(e) => setQuantity(e.target.value)}
-                  className="w-full px-2.5 py-2 bg-white border border-slate-300 rounded-lg font-mono-code font-bold text-center text-slate-900"
+                  onChange={(e) => {
+                    setQuantity(e.target.value);
+                    clearFieldError('quantity');
+                  }}
+                  className={`w-full px-2.5 py-2 bg-white border rounded-lg font-mono-code font-bold text-center text-slate-900 ${
+                    fieldErrors.quantity
+                      ? 'border-rose-500 ring-1 ring-rose-200 bg-rose-50/40'
+                      : 'border-slate-300'
+                  }`}
                 />
               </div>
             </div>
@@ -793,36 +973,56 @@ export const FixedAssetRegisterManager: React.FC<FixedAssetRegisterManagerProps>
                   step="0.01"
                   required
                   value={costValue}
-                  onChange={(e) => setCostValue(e.target.value)}
+                  onChange={(e) => {
+                    setCostValue(e.target.value);
+                    clearFieldError('costValue');
+                  }}
                   placeholder="25000.00"
-                  className="w-full px-3 py-2 bg-white border border-slate-300 rounded-lg font-mono-code font-extrabold text-slate-900 text-sm"
+                  className={`w-full px-3 py-2 bg-white border rounded-lg font-mono-code font-extrabold text-slate-900 text-sm ${
+                    fieldErrors.costValue
+                      ? 'border-rose-500 ring-1 ring-rose-200 bg-rose-50/40'
+                      : 'border-slate-300'
+                  }`}
                 />
               </div>
 
               <div className="lg:col-span-3">
                 <label className="font-bold text-slate-700 block mb-1">
-                  Prior / Opening Accum. Depr. (₹)
+                  Prior / Opening Accum. Depr. (₹) <span className="text-rose-600">*</span>
                 </label>
                 <input
                   type="number"
                   min="0"
                   step="0.01"
+                  required
                   value={accumulatedDepreciation}
-                  onChange={(e) => setAccumulatedDepreciation(e.target.value)}
+                  onChange={(e) => {
+                    setAccumulatedDepreciation(e.target.value);
+                    clearFieldError('accumulatedDepreciation');
+                  }}
                   placeholder="0.00"
-                  className="w-full px-3 py-2 bg-white border border-slate-300 rounded-lg font-mono-code font-semibold text-slate-900"
+                  className={`w-full px-3 py-2 bg-white border rounded-lg font-mono-code font-semibold text-slate-900 ${
+                    fieldErrors.accumulatedDepreciation
+                      ? 'border-rose-500 ring-1 ring-rose-200 bg-rose-50/40'
+                      : 'border-slate-300'
+                  }`}
                 />
               </div>
 
               <div className="lg:col-span-3">
                 <div className="flex items-center justify-between mb-1">
-                  <label className="font-bold text-slate-700">Depr. Rate (% p.a.)</label>
+                  <label className="font-bold text-slate-700">
+                    Depr. Rate (% p.a.) <span className="text-rose-600">*</span>
+                  </label>
                   <div className="flex items-center gap-1">
                     {[5, 10, 15, 40].map((r) => (
                       <button
                         key={r}
                         type="button"
-                        onClick={() => setDepreciationRatePct(String(r))}
+                        onClick={() => {
+                          setDepreciationRatePct(String(r));
+                          clearFieldError('depreciationRatePct');
+                        }}
                         className={`px-1.5 py-0.5 rounded text-[10px] font-mono-code font-bold cursor-pointer ${
                           Number(depreciationRatePct) === r
                             ? 'bg-emerald-600 text-white'
@@ -839,24 +1039,38 @@ export const FixedAssetRegisterManager: React.FC<FixedAssetRegisterManagerProps>
                   min="0"
                   max="100"
                   step="0.5"
+                  required
                   value={depreciationRatePct}
-                  onChange={(e) => setDepreciationRatePct(e.target.value)}
-                  className="w-full px-3 py-2 bg-white border border-slate-300 rounded-lg font-mono-code font-bold text-slate-900"
+                  onChange={(e) => {
+                    setDepreciationRatePct(e.target.value);
+                    clearFieldError('depreciationRatePct');
+                  }}
+                  className={`w-full px-3 py-2 bg-white border rounded-lg font-mono-code font-bold text-slate-900 ${
+                    fieldErrors.depreciationRatePct
+                      ? 'border-rose-500 ring-1 ring-rose-200 bg-rose-50/40'
+                      : 'border-slate-300'
+                  }`}
                 />
               </div>
 
               <div className="lg:col-span-3">
                 <label className="font-bold text-slate-700 block mb-1">
-                  Payment / Funding Source
+                  Payment / Funding Source <span className="text-rose-600">*</span>
                 </label>
                 <select
+                  required
                   value={fundingSource}
-                  onChange={(e) =>
+                  onChange={(e) => {
                     setFundingSource(
                       e.target.value as 'CAPITAL_OPENING' | 'BANK_UPI' | 'CASH'
-                    )
-                  }
-                  className="w-full px-3 py-2 bg-white border border-slate-300 rounded-lg font-semibold text-slate-900"
+                    );
+                    clearFieldError('fundingSource');
+                  }}
+                  className={`w-full px-3 py-2 bg-white border rounded-lg font-semibold text-slate-900 ${
+                    fieldErrors.fundingSource
+                      ? 'border-rose-500 ring-1 ring-rose-200 bg-rose-50/40'
+                      : 'border-slate-300'
+                  }`}
                 >
                   <option value="CAPITAL_OPENING">
                     Opening Balance / Society Capital Fund
@@ -879,67 +1093,111 @@ export const FixedAssetRegisterManager: React.FC<FixedAssetRegisterManagerProps>
               <div className="lg:col-span-2">
                 <label className="font-bold text-slate-700 flex items-center gap-1 mb-1">
                   <FileText className="w-3.5 h-3.5 text-slate-400" />
-                  <span>Bill / Invoice No.</span>
+                  <span>
+                    Bill / Invoice No. <span className="text-rose-600">*</span>
+                  </span>
                 </label>
                 <input
                   type="text"
+                  required
                   value={invoiceOrBillNo}
-                  onChange={(e) => setInvoiceOrBillNo(e.target.value)}
-                  placeholder="e.g. INV/25-26/108"
-                  className="w-full px-3 py-2 bg-white border border-slate-300 rounded-lg font-mono-code text-slate-900"
+                  onChange={(e) => {
+                    setInvoiceOrBillNo(e.target.value);
+                    clearFieldError('invoiceOrBillNo');
+                  }}
+                  placeholder="e.g. INV/25-26/108 or NA"
+                  className={`w-full px-3 py-2 bg-white border rounded-lg font-mono-code text-slate-900 ${
+                    fieldErrors.invoiceOrBillNo
+                      ? 'border-rose-500 ring-1 ring-rose-200 bg-rose-50/40'
+                      : 'border-slate-300'
+                  }`}
                 />
               </div>
 
               <div className="lg:col-span-3">
                 <label className="font-bold text-slate-700 block mb-1">
-                  Supplier / Vendor Name
+                  Supplier / Vendor Name <span className="text-rose-600">*</span>
                 </label>
                 <input
                   type="text"
+                  required
                   value={supplierName}
-                  onChange={(e) => setSupplierName(e.target.value)}
-                  placeholder="e.g. Bengal Agro Equipments"
-                  className="w-full px-3 py-2 bg-white border border-slate-300 rounded-lg text-slate-900"
+                  onChange={(e) => {
+                    setSupplierName(e.target.value);
+                    clearFieldError('supplierName');
+                  }}
+                  placeholder="e.g. Bengal Agro Equipments or NA"
+                  className={`w-full px-3 py-2 bg-white border rounded-lg text-slate-900 ${
+                    fieldErrors.supplierName
+                      ? 'border-rose-500 ring-1 ring-rose-200 bg-rose-50/40'
+                      : 'border-slate-300'
+                  }`}
                 />
               </div>
 
               <div className="lg:col-span-2">
                 <label className="font-bold text-slate-700 flex items-center gap-1 mb-1">
                   <MapPin className="w-3.5 h-3.5 text-slate-400" />
-                  <span>Location / Godown</span>
+                  <span>
+                    Location / Godown <span className="text-rose-600">*</span>
+                  </span>
                 </label>
                 <input
                   type="text"
+                  required
                   value={location}
-                  onChange={(e) => setLocation(e.target.value)}
-                  placeholder="e.g. COUNTER-01 / Godown"
-                  className="w-full px-3 py-2 bg-white border border-slate-300 rounded-lg text-slate-900"
+                  onChange={(e) => {
+                    setLocation(e.target.value);
+                    clearFieldError('location');
+                  }}
+                  placeholder="e.g. COUNTER-01 or NA"
+                  className={`w-full px-3 py-2 bg-white border rounded-lg text-slate-900 ${
+                    fieldErrors.location
+                      ? 'border-rose-500 ring-1 ring-rose-200 bg-rose-50/40'
+                      : 'border-slate-300'
+                  }`}
                 />
               </div>
 
               <div className="lg:col-span-2">
                 <label className="font-bold text-slate-700 block mb-1">
-                  Serial / Model No.
+                  Serial / Model No. <span className="text-rose-600">*</span>
                 </label>
                 <input
                   type="text"
+                  required
                   value={serialNumber}
-                  onChange={(e) => setSerialNumber(e.target.value)}
-                  placeholder="e.g. SN-99412"
-                  className="w-full px-3 py-2 bg-white border border-slate-300 rounded-lg font-mono-code text-slate-900"
+                  onChange={(e) => {
+                    setSerialNumber(e.target.value);
+                    clearFieldError('serialNumber');
+                  }}
+                  placeholder="e.g. SN-99412 or NA"
+                  className={`w-full px-3 py-2 bg-white border rounded-lg font-mono-code text-slate-900 ${
+                    fieldErrors.serialNumber
+                      ? 'border-rose-500 ring-1 ring-rose-200 bg-rose-50/40'
+                      : 'border-slate-300'
+                  }`}
                 />
               </div>
 
               <div className="lg:col-span-1">
-                <label className="font-bold text-slate-700 block mb-1">Status</label>
+                <label className="font-bold text-slate-700 block mb-1">
+                  Status <span className="text-rose-600">*</span>
+                </label>
                 <select
+                  required
                   value={status}
-                  onChange={(e) =>
+                  onChange={(e) => {
                     setStatus(
                       e.target.value as 'ACTIVE' | 'UNDER_REPAIR' | 'DISPOSED'
-                    )
-                  }
-                  className="w-full px-2 py-2 bg-white border border-slate-300 rounded-lg font-semibold text-slate-900"
+                    );
+                    clearFieldError('status');
+                  }}
+                  className={`w-full px-2 py-2 bg-white border rounded-lg font-semibold text-slate-900 ${
+                    fieldErrors.status
+                      ? 'border-rose-500 ring-1 ring-rose-200 bg-rose-50/40'
+                      : 'border-slate-300'
+                  }`}
                 >
                   <option value="ACTIVE">Active</option>
                   <option value="UNDER_REPAIR">Repair</option>
@@ -948,16 +1206,33 @@ export const FixedAssetRegisterManager: React.FC<FixedAssetRegisterManagerProps>
               </div>
 
               <div className="lg:col-span-2">
-                <label className="font-bold text-slate-700 block mb-1">Remarks / Notes</label>
+                <label className="font-bold text-slate-700 block mb-1">
+                  Remarks / Notes <span className="text-rose-600">*</span>
+                </label>
                 <input
                   type="text"
+                  required
                   value={notes}
-                  onChange={(e) => setNotes(e.target.value)}
-                  placeholder="Warranty / audit notes"
-                  className="w-full px-3 py-2 bg-white border border-slate-300 rounded-lg text-slate-900"
+                  onChange={(e) => {
+                    setNotes(e.target.value);
+                    clearFieldError('notes');
+                  }}
+                  placeholder="Warranty / notes or NA"
+                  className={`w-full px-3 py-2 bg-white border rounded-lg text-slate-900 ${
+                    fieldErrors.notes
+                      ? 'border-rose-500 ring-1 ring-rose-200 bg-rose-50/40'
+                      : 'border-slate-300'
+                  }`}
                 />
               </div>
             </div>
+
+            {formValidationError && (
+              <div className="flex items-start gap-2 px-3.5 py-2.5 rounded-xl bg-rose-50 border border-rose-300 text-rose-800 text-xs font-bold">
+                <AlertCircle className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
+                <span>{formValidationError}</span>
+              </div>
+            )}
 
             {/* Row 4: Live Depreciation Preview & Submit Button */}
             <div className="pt-2 flex flex-col lg:flex-row lg:items-center justify-between gap-4 border-t border-slate-200">
