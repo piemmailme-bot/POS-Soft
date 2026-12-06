@@ -2051,12 +2051,33 @@ export default function App() {
   };
 
   // Inventory update handlers
-  const handleUpdateProduct = async (updated: Product) => {
+  const handleUpdateProduct = async (
+    updated: Product,
+    purchaseMeta?: {
+      purchaseDate?: string;
+      supplierId?: string;
+      supplierName?: string;
+      supplierInvoiceNo?: string;
+      paymentStatus?: PurchaseTransaction['paymentStatus'];
+      supplierNote?: string;
+      commissionType?: PurchaseTransaction['commissionType'];
+      commissionPercent?: number;
+      commissionAmount?: number;
+      commissionMode?: PurchaseTransaction['commissionMode'];
+      commissionNote?: string;
+      netPayableAmount?: number;
+    }
+  ) => {
     if (!isAdmin) return; // Edit option available strictly in Admin login
     if (!ensureCloudStorageActive()) return;
     if (!isPurchaseEnabled(adminSettings)) {
       return;
     }
+    const previousProduct = products.find((p) => p.id === updated.id);
+    const previousStock = previousProduct ? Math.max(0, Number(previousProduct.stock || 0)) : 0;
+    const newStock = Math.max(0, Number(updated.stock || 0));
+    const addedQuantity = Number(Math.max(0, newStock - previousStock).toFixed(3));
+
     setProducts((prev) => prev.map((p) => (p.id === updated.id ? updated : p)));
     try {
       const res = await authFetch(`/api/products/${updated.id}`, {
@@ -2068,10 +2089,41 @@ export default function App() {
         checkCloudStorageStatus(false);
         return;
       }
+      const dateSuffix = purchaseMeta?.purchaseDate ? `, Date: ${purchaseMeta.purchaseDate}` : '';
       addAuditLog(
         'PRODUCT_UPDATED',
-        `Admin updated product "${updated.name}" (Stock: ${updated.stock} ${updated.unit}, Selling: ₹${updated.sellingPrice.toFixed(2)})`
+        `Admin updated product "${updated.name}" (Stock: ${updated.stock} ${updated.unit}, Selling: ₹${updated.sellingPrice.toFixed(2)}${dateSuffix})`
       );
+
+      if (addedQuantity > 0) {
+        const matchedSupplier = purchaseMeta?.supplierId
+          ? partyAccounts.find((p) => p.id === purchaseMeta.supplierId)
+          : undefined;
+        await recordPurchaseTransaction({
+          entryType: 'FILL_EXISTING',
+          product: updated,
+          previousStock,
+          addedQuantity,
+          newStock,
+          purchaseDate: purchaseMeta?.purchaseDate,
+          purchasePrice: updated.costPrice,
+          gstPercent: updated.gstPercent ?? 0,
+          batchNo: updated.batchNo,
+          supplierId: purchaseMeta?.supplierId,
+          supplierName: purchaseMeta?.supplierName || matchedSupplier?.name,
+          supplierInvoiceNo: purchaseMeta?.supplierInvoiceNo,
+          paymentStatus: purchaseMeta?.paymentStatus || 'BANK_UPI',
+          supplierNote:
+            purchaseMeta?.supplierNote ||
+            `Stock updated (+${addedQuantity} ${updated.unit}) via Edit Product`,
+          commissionType: purchaseMeta?.commissionType,
+          commissionPercent: purchaseMeta?.commissionPercent,
+          commissionAmount: purchaseMeta?.commissionAmount,
+          commissionMode: purchaseMeta?.commissionMode,
+          commissionNote: purchaseMeta?.commissionNote,
+          netPayableAmount: purchaseMeta?.netPayableAmount,
+        });
+      }
     } catch (error) {
       console.error('Failed to sync product update to server:', error);
     }

@@ -65,7 +65,7 @@ function getExpiryStatus(expiryDate?: string): {
 
 interface InventoryManagerProps {
   products: Product[];
-  onUpdateProduct: (product: Product) => void;
+  onUpdateProduct: (product: Product, purchaseMeta?: NewProductPurchaseMeta) => void;
   onAddProduct: (product: Omit<Product, 'id'>, purchaseMeta?: NewProductPurchaseMeta) => void;
   onDeleteProduct?: (productId: number) => void;
   onFillExistingProduct?: (
@@ -249,12 +249,22 @@ export const InventoryManager: React.FC<InventoryManagerProps> = ({
     if (!purchaseAllowed) return;
     if (existingId !== undefined) {
       if (!isAdmin) return;
+      const previous = products.find((p) => p.id === existingId);
+      const prevStock = previous ? Math.max(0, Number(previous.stock || 0)) : 0;
+      const addedDelta = Number(Math.max(0, Number(productData.stock || 0) - prevStock).toFixed(3));
       const updated: Product = {
         ...productData,
         id: existingId,
       };
-      onUpdateProduct(updated);
-      showToast(`Updated product "${productData.name}" details.`);
+      onUpdateProduct(updated, purchaseMeta);
+      const dateSuffix = purchaseMeta?.purchaseDate ? ` · Date: ${purchaseMeta.purchaseDate}` : '';
+      if (addedDelta > 0) {
+        showToast(
+          `Updated "${productData.name}" (+${addedDelta} ${productData.unit}) · Purchase saved${dateSuffix}.`
+        );
+      } else {
+        showToast(`Updated product "${productData.name}" details${dateSuffix}.`);
+      }
     } else {
       onAddProduct(productData, purchaseMeta);
       const modeLabel =

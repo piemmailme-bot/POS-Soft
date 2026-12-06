@@ -200,9 +200,16 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
   const purchaseUnitSgst = (numPurchasePrice * halfGstPercent) / 100;
 
   // Total Purchase Transaction Calculation (matches recordPurchaseTransaction in App.tsx)
-  const qtyToPurchase = stock === '' ? 0 : Math.max(0, Number(stock) || 0);
+  const prevEditStock = productToEdit ? Math.max(0, Number(productToEdit.stock || 0)) : 0;
+  const enteredStock = stock === '' ? 0 : Math.max(0, Number(stock) || 0);
+  const addedStockDelta = isEditing
+    ? Number(Math.max(0, enteredStock - prevEditStock).toFixed(3))
+    : enteredStock;
+  const isEditStockPurchase = isEditing && addedStockDelta > 0;
+  const isPurchaseFlow = !isEditing || isEditStockPurchase;
+  const qtyToPurchase = addedStockDelta;
   const showPurchaseSummary =
-    !isEditing &&
+    isPurchaseFlow &&
     qtyToPurchase > 0 &&
     costPrice !== '' &&
     numPurchasePrice > 0 &&
@@ -317,10 +324,11 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
   if (!batchNo.trim()) missingRequiredFields.push('Batch Number');
   if (!expiryNA && !expiryDate.trim()) missingRequiredFields.push('Expiry Date');
 
-  if (!isEditing) {
-    if (!purchaseDate.trim()) {
-      missingRequiredFields.push('Purchase Date');
-    }
+  if (!purchaseDate.trim()) {
+    missingRequiredFields.push('Purchase Date');
+  }
+
+  if (isPurchaseFlow) {
     if (paymentStatus === 'ADVANCE') {
       if (!supplierId || supplierId === '__NA__') {
         missingRequiredFields.push('Supplier (for Advance)');
@@ -643,7 +651,11 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
       description: description.trim(),
     };
 
-    onSaveProduct(productPayload, productToEdit ? productToEdit.id : undefined, isEditing ? undefined : purchaseMeta);
+    onSaveProduct(
+      productPayload,
+      productToEdit ? productToEdit.id : undefined,
+      isPurchaseFlow ? purchaseMeta : { purchaseDate: purchaseMeta.purchaseDate }
+    );
     setShowCreditConfirm(false);
     onClose();
   };
@@ -654,12 +666,12 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
     e.preventDefault();
     if (!isFormComplete) return;
 
-    if (!isEditing && paymentStatus === 'CREDIT') {
+    if (isPurchaseFlow && paymentStatus === 'CREDIT') {
       setShowCreditConfirm(true);
       return;
     }
 
-    if (!isEditing && paymentStatus === 'CASH' && netPayableAmount > 0) {
+    if (isPurchaseFlow && paymentStatus === 'CASH' && netPayableAmount > 0) {
       const resolvedSup = supplierId && supplierId !== '__NA__'
         ? suppliers.find((s) => s.id === supplierId)
         : undefined;
@@ -1607,34 +1619,44 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
             </div>
           </div>
 
-          {/* FINAL STEP: Supplier & Purchase Payment Mode (Default: Bank / NEFT / UPI) */}
-          {!isEditing && (
-            <div
-              className={`p-3.5 rounded-xl border space-y-3 transition-colors ${
-                paymentStatus === 'CREDIT'
-                  ? 'bg-amber-50/90 border-amber-300'
-                  : paymentStatus === 'ADVANCE'
-                  ? 'bg-teal-50/80 border-teal-300'
-                  : paymentStatus === 'CASH'
-                  ? 'bg-emerald-50/70 border-emerald-200'
-                  : 'bg-sky-50/70 border-sky-200'
-              }`}
-            >
-              <div className="flex flex-wrap items-center justify-between gap-1.5">
-                <label className="text-xs font-extrabold text-slate-900 flex items-center gap-1.5">
-                  <Banknote
-                    className={`w-3.5 h-3.5 ${
-                      paymentStatus === 'CREDIT'
-                        ? 'text-amber-600'
-                        : paymentStatus === 'ADVANCE'
-                        ? 'text-teal-600'
-                        : paymentStatus === 'CASH'
-                        ? 'text-emerald-600'
-                        : 'text-sky-600'
-                    }`}
-                  />
-                  <span>Final Step · Supplier &amp; Purchase Payment Mode</span>
-                </label>
+          {/* FINAL STEP: Purchase Date, Supplier & Purchase Payment Mode */}
+          <div
+            className={`p-3.5 rounded-xl border space-y-3 transition-colors ${
+              !isPurchaseFlow
+                ? 'bg-slate-50 border-slate-200'
+                : paymentStatus === 'CREDIT'
+                ? 'bg-amber-50/90 border-amber-300'
+                : paymentStatus === 'ADVANCE'
+                ? 'bg-teal-50/80 border-teal-300'
+                : paymentStatus === 'CASH'
+                ? 'bg-emerald-50/70 border-emerald-200'
+                : 'bg-sky-50/70 border-sky-200'
+            }`}
+          >
+            <div className="flex flex-wrap items-center justify-between gap-1.5">
+              <label className="text-xs font-extrabold text-slate-900 flex items-center gap-1.5">
+                <Banknote
+                  className={`w-3.5 h-3.5 ${
+                    !isPurchaseFlow
+                      ? 'text-slate-600'
+                      : paymentStatus === 'CREDIT'
+                      ? 'text-amber-600'
+                      : paymentStatus === 'ADVANCE'
+                      ? 'text-teal-600'
+                      : paymentStatus === 'CASH'
+                      ? 'text-emerald-600'
+                      : 'text-sky-600'
+                  }`}
+                />
+                <span>
+                  {isEditing
+                    ? isEditStockPurchase
+                      ? `Purchase Entry (+${addedStockDelta} ${unit === '0' ? 'Unit' : unit}) · Date, Supplier & Payment Mode`
+                      : 'Purchase / Update Date (Increase Stock Above to Record Purchase)'
+                    : 'Final Step · Supplier & Purchase Payment Mode'}
+                </span>
+              </label>
+              {isPurchaseFlow ? (
                 <span
                   className={`text-[10px] font-bold px-2 py-0.5 rounded bg-white border ${
                     paymentStatus === 'CREDIT'
@@ -1654,7 +1676,12 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
                     ? 'Default · Deducts from Bank / NEFT / UPI'
                     : 'Deducts from Cash Drawer'}
                 </span>
-              </div>
+              ) : (
+                <span className="text-[10px] font-bold px-2 py-0.5 rounded bg-white border border-slate-300 text-slate-600">
+                  Metadata / Rate Update Only
+                </span>
+              )}
+            </div>
 
               {/* Row 0: Purchase Date Picker (Supports Backdated Product Purchases) */}
               <div
@@ -1718,6 +1745,14 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
                 </div>
               </div>
 
+              {!isPurchaseFlow && isEditing && (
+                <p className="text-[11px] text-slate-600 bg-white/80 px-2.5 py-2 rounded-lg border border-slate-200">
+                  Current stock is <strong className="font-mono-code text-slate-900">{prevEditStock} {productToEdit?.unit}</strong>. Enter a higher <strong>Available Stock</strong> above to also record a backdated/new Purchase Transaction with Supplier &amp; Payment details on <strong className="font-mono-code text-slate-900">{purchaseDate || todayIst}</strong>.
+                </p>
+              )}
+
+              {isPurchaseFlow && (
+                <>
               {/* Row 1: Full-Width Supplier / Company Master Selector */}
               <div className="w-full">
                 <div className="flex items-center justify-between gap-2 mb-1">
@@ -2045,8 +2080,9 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
                   </div>
                 )}
               </div>
+                </>
+              )}
             </div>
-          )}
           </fieldset>
         </form>
 
@@ -2066,7 +2102,7 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
                   {missingRequiredFields.length > 3 ? ` +${missingRequiredFields.length - 3} more` : ''}
                 </span>
               </span>
-            ) : !isEditing ? (
+            ) : isPurchaseFlow ? (
               <span
                 className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-[11px] font-bold border ${
                   paymentStatus === 'CREDIT'
@@ -2109,9 +2145,9 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
                   : undefined
               }
               className={`px-5 py-2.5 disabled:bg-slate-300 disabled:text-slate-500 disabled:cursor-not-allowed text-white rounded-xl text-xs font-bold flex items-center gap-1.5 shadow transition-all ${
-                !isEditing && paymentStatus === 'CREDIT'
+                isPurchaseFlow && paymentStatus === 'CREDIT'
                   ? 'bg-amber-600 hover:bg-amber-700'
-                  : !isEditing && paymentStatus === 'ADVANCE'
+                  : isPurchaseFlow && paymentStatus === 'ADVANCE'
                   ? 'bg-teal-600 hover:bg-teal-700'
                   : 'bg-emerald-600 hover:bg-emerald-700'
               }`}
@@ -2119,7 +2155,13 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
               {isEditing ? (
                 <>
                   <Save className="w-4 h-4" />
-                  <span>Update Product Details</span>
+                  <span>
+                    {isEditStockPurchase
+                      ? paymentStatus === 'CREDIT'
+                        ? 'Review Credit Purchase →'
+                        : 'Update Product & Record Purchase'
+                      : 'Update Product Details'}
+                  </span>
                 </>
               ) : matchedExistingProduct ? (
                 <>
@@ -2145,7 +2187,7 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
         </div>
 
         {/* Sundry Creditor (On Credit) Final Reconfirmation Dialog */}
-        {showCreditConfirm && !isEditing && (
+        {showCreditConfirm && isPurchaseFlow && (
           <div className="fixed inset-0 z-[60] bg-slate-950/75 backdrop-blur-xs flex items-center justify-center p-4">
             <div className="bg-white rounded-2xl max-w-md w-full shadow-2xl border-2 border-amber-400 overflow-hidden">
               <div className="px-5 py-3.5 bg-amber-600 text-white flex items-center gap-2.5">
