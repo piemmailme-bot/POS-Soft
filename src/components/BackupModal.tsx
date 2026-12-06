@@ -17,6 +17,10 @@ import {
   RotateCcw,
   X,
   Clock,
+  Lock,
+  Unlock,
+  Eye,
+  EyeOff,
 } from 'lucide-react';
 import { authFetch, fetchWithWakeupRetry } from '../utils/api';
 
@@ -88,6 +92,13 @@ export const BackupModal: React.FC<BackupModalProps> = ({ isOpen, onClose, onRel
     counts: BackupCounts;
   } | null>(null);
 
+  const [restorePasswordInput, setRestorePasswordInput] = useState('');
+  const [showRestorePassword, setShowRestorePassword] = useState(false);
+  const [restoreUnlocked, setRestoreUnlocked] = useState(false);
+  const [verifiedRestorePassword, setVerifiedRestorePassword] = useState('');
+  const [verifyingRestorePassword, setVerifyingRestorePassword] = useState(false);
+  const [restoreAuthError, setRestoreAuthError] = useState<string | null>(null);
+
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   useEffect(() => {
@@ -96,6 +107,11 @@ export const BackupModal: React.FC<BackupModalProps> = ({ isOpen, onClose, onRel
       setSuccess(null);
       setPendingRestoreSnapshot(null);
       setPendingUploadBackup(null);
+      setRestorePasswordInput('');
+      setShowRestorePassword(false);
+      setRestoreUnlocked(false);
+      setVerifiedRestorePassword('');
+      setRestoreAuthError(null);
       fetchStatus();
       fetchBackupSummary();
     }
@@ -266,10 +282,58 @@ export const BackupModal: React.FC<BackupModalProps> = ({ isOpen, onClose, onRel
     }
   };
 
+  const handleUnlockRestoreUpload = async (e?: React.FormEvent) => {
+    if (e) e.preventDefault();
+    const trimmed = restorePasswordInput.trim();
+    if (!trimmed) {
+      setRestoreAuthError('Please enter the restore password to unlock backup upload.');
+      return;
+    }
+    setVerifyingRestorePassword(true);
+    setRestoreAuthError(null);
+    setError(null);
+    try {
+      const res = await authFetch('/api/backup/verify-restore-password', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ password: trimmed }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data?.success) {
+        setRestoreUnlocked(false);
+        setVerifiedRestorePassword('');
+        setRestoreAuthError(data?.error || 'Incorrect restore password. Upload remains locked.');
+        return;
+      }
+      setRestoreUnlocked(true);
+      setVerifiedRestorePassword(trimmed);
+      setRestorePasswordInput('');
+      setShowRestorePassword(false);
+      setRestoreAuthError(null);
+    } catch {
+      setRestoreAuthError('Could not verify restore password. Please try again.');
+    } finally {
+      setVerifyingRestorePassword(false);
+    }
+  };
+
+  const handleLockRestoreUpload = () => {
+    setRestoreUnlocked(false);
+    setVerifiedRestorePassword('');
+    setRestorePasswordInput('');
+    setShowRestorePassword(false);
+    setRestoreAuthError(null);
+    setPendingUploadBackup(null);
+  };
+
   const handleBackupFileSelected = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     e.target.value = '';
     if (!file) return;
+    if (!restoreUnlocked || !verifiedRestorePassword) {
+      setRestoreAuthError('Enter the restore password first to unlock backup upload.');
+      return;
+    }
 
     setError(null);
     setSuccess(null);
@@ -297,13 +361,20 @@ export const BackupModal: React.FC<BackupModalProps> = ({ isOpen, onClose, onRel
 
   const handleConfirmUploadedRestore = async () => {
     if (!pendingUploadBackup) return;
+    if (!restoreUnlocked || !verifiedRestorePassword) {
+      setRestoreAuthError('Please unlock with the restore password first.');
+      return;
+    }
     setBackupBusy(true);
     setError(null);
     setSuccess(null);
     try {
       const res = await authFetch('/api/backup/restore', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Restore-Password': verifiedRestorePassword,
+        },
         body: JSON.stringify(pendingUploadBackup.payload),
       });
       const data = await res.json();
@@ -314,6 +385,8 @@ export const BackupModal: React.FC<BackupModalProps> = ({ isOpen, onClose, onRel
         `Database restored from "${pendingUploadBackup.fileName}" (${data.counts.products} products, ${data.counts.ledger} sales rows).`
       );
       setPendingUploadBackup(null);
+      setRestoreUnlocked(false);
+      setVerifiedRestorePassword('');
       await fetchBackupSummary();
       onReload();
     } catch (e: any) {
@@ -605,35 +678,128 @@ export const BackupModal: React.FC<BackupModalProps> = ({ isOpen, onClose, onRel
               </button>
             </div>
 
-            {/* Upload & Restore from Backup JSON */}
-            <div className="pt-3 border-t border-slate-700/60 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-              <div>
-                <div className="text-xs font-bold text-slate-200 flex items-center gap-1.5">
-                  <Upload className="w-3.5 h-3.5 text-amber-400" />
-                  <span>Restore Database from Backup File (.json)</span>
+            {/* Upload & Restore from Backup JSON (Password-Protected) */}
+            <div className="pt-3 border-t border-slate-700/60 space-y-3">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <div>
+                  <div className="text-xs font-bold text-slate-200 flex items-center gap-1.5">
+                    {restoreUnlocked ? (
+                      <Unlock className="w-3.5 h-3.5 text-emerald-400" />
+                    ) : (
+                      <Lock className="w-3.5 h-3.5 text-amber-400" />
+                    )}
+                    <span>Restore Database from Backup File (.json)</span>
+                    <span
+                      className={`text-[10px] font-bold px-2 py-0.5 rounded-full border ${
+                        restoreUnlocked
+                          ? 'bg-emerald-500/15 border-emerald-500/40 text-emerald-300'
+                          : 'bg-amber-500/10 border-amber-500/30 text-amber-300'
+                      }`}
+                    >
+                      {restoreUnlocked ? 'Unlocked' : 'Password Locked'}
+                    </span>
+                  </div>
+                  <p className="text-[11px] text-slate-400 mt-0.5">
+                    {restoreUnlocked
+                      ? 'Upload unlocked — select a previously downloaded .json backup to restore & sync to Supabase.'
+                      : 'Enter the restore password below to enable uploading a .json database backup file.'}
+                  </p>
                 </div>
-                <p className="text-[11px] text-slate-400">
-                  Upload a previously downloaded `.json` backup to restore &amp; sync to Supabase.
-                </p>
+                <div className="flex items-center gap-2 shrink-0">
+                  <input
+                    ref={fileInputRef}
+                    type="file"
+                    accept=".json,application/json"
+                    onChange={handleBackupFileSelected}
+                    className="hidden"
+                    disabled={!restoreUnlocked}
+                  />
+                  {restoreUnlocked && (
+                    <button
+                      type="button"
+                      onClick={handleLockRestoreUpload}
+                      disabled={backupBusy}
+                      className="px-2.5 py-2 bg-slate-800 hover:bg-slate-700 border border-slate-600 text-slate-300 rounded-xl text-xs font-semibold flex items-center gap-1 transition-colors cursor-pointer"
+                      title="Lock backup upload"
+                    >
+                      <Lock className="w-3.5 h-3.5" />
+                      <span>Lock</span>
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (!restoreUnlocked) {
+                        setRestoreAuthError('Please enter the restore password first to unlock backup upload.');
+                        return;
+                      }
+                      fileInputRef.current?.click();
+                    }}
+                    disabled={backupBusy || !restoreUnlocked}
+                    className={`px-3.5 py-2 rounded-xl text-xs font-bold flex items-center gap-1.5 transition-colors border ${
+                      restoreUnlocked
+                        ? 'bg-amber-500/15 hover:bg-amber-500/25 border-amber-500/40 text-amber-300 cursor-pointer'
+                        : 'bg-slate-800/60 border-slate-700 text-slate-500 cursor-not-allowed'
+                    }`}
+                  >
+                    {restoreUnlocked ? (
+                      <Upload className="w-3.5 h-3.5" />
+                    ) : (
+                      <Lock className="w-3.5 h-3.5" />
+                    )}
+                    <span>Choose Backup File</span>
+                  </button>
+                </div>
               </div>
-              <div>
-                <input
-                  ref={fileInputRef}
-                  type="file"
-                  accept=".json,application/json"
-                  onChange={handleBackupFileSelected}
-                  className="hidden"
-                />
-                <button
-                  type="button"
-                  onClick={() => fileInputRef.current?.click()}
-                  disabled={backupBusy}
-                  className="px-3.5 py-2 bg-amber-500/15 hover:bg-amber-500/25 border border-amber-500/40 text-amber-300 rounded-xl text-xs font-bold flex items-center gap-1.5 transition-colors cursor-pointer"
+
+              {!restoreUnlocked && (
+                <form
+                  onSubmit={handleUnlockRestoreUpload}
+                  className="bg-slate-950/70 border border-slate-700/70 rounded-xl p-3 flex flex-col sm:flex-row items-stretch sm:items-center gap-2"
                 >
-                  <Upload className="w-3.5 h-3.5" />
-                  <span>Choose Backup File</span>
-                </button>
-              </div>
+                  <div className="relative flex-1">
+                    <Lock className="w-3.5 h-3.5 text-amber-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                    <input
+                      type={showRestorePassword ? 'text' : 'password'}
+                      value={restorePasswordInput}
+                      onChange={(e) => {
+                        setRestorePasswordInput(e.target.value);
+                        if (restoreAuthError) setRestoreAuthError(null);
+                      }}
+                      placeholder="Enter restore password to enable backup upload..."
+                      autoComplete="off"
+                      className="w-full bg-slate-900 border border-slate-700 focus:border-amber-400 rounded-lg pl-8 pr-9 py-2 text-xs text-slate-100 placeholder:text-slate-500 outline-none font-mono-code"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setShowRestorePassword((v) => !v)}
+                      className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-200 cursor-pointer"
+                      aria-label={showRestorePassword ? 'Hide password' : 'Show password'}
+                    >
+                      {showRestorePassword ? (
+                        <EyeOff className="w-3.5 h-3.5" />
+                      ) : (
+                        <Eye className="w-3.5 h-3.5" />
+                      )}
+                    </button>
+                  </div>
+                  <button
+                    type="submit"
+                    disabled={verifyingRestorePassword || !restorePasswordInput.trim()}
+                    className="px-4 py-2 bg-amber-500 hover:bg-amber-400 disabled:opacity-50 text-slate-950 font-extrabold rounded-lg text-xs flex items-center justify-center gap-1.5 transition-colors cursor-pointer shrink-0"
+                  >
+                    <Unlock className="w-3.5 h-3.5" />
+                    <span>{verifyingRestorePassword ? 'Verifying...' : 'Unlock Upload'}</span>
+                  </button>
+                </form>
+              )}
+
+              {restoreAuthError && (
+                <div className="p-2.5 bg-red-500/10 border border-red-500/30 text-red-300 rounded-lg text-[11px] flex items-center gap-2">
+                  <AlertCircle className="w-3.5 h-3.5 shrink-0 text-red-400" />
+                  <span>{restoreAuthError}</span>
+                </div>
+              )}
             </div>
 
             {/* Pending File Restore Confirmation */}

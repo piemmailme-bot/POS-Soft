@@ -13,7 +13,7 @@ export const SOCIETY_LOGO_SRC = '/assets/society-logo.png';
 export const SplashScreen: React.FC<SplashScreenProps> = ({
   societyName = 'Deganga CADPFSCS Ltd',
   address = 'Village : Berachampa · Dist. North 24 Parganas',
-  durationMs = 1500,
+  durationMs = 450,
   onComplete,
 }) => {
   const [progress, setProgress] = useState(0);
@@ -29,7 +29,7 @@ export const SplashScreen: React.FC<SplashScreenProps> = ({
 
     const tick = (now: number) => {
       const elapsed = now - startTime;
-      const pct = Math.min(100, Math.round((elapsed / Math.max(300, durationMs)) * 100));
+      const pct = Math.min(100, Math.round((elapsed / Math.max(200, durationMs)) * 100));
       setProgress(pct);
 
       if (pct < 100) {
@@ -38,10 +38,10 @@ export const SplashScreen: React.FC<SplashScreenProps> = ({
         finished = true;
         exitTimer = window.setTimeout(() => {
           setIsExiting(true);
-        }, 120);
+        }, 40);
         completeTimer = window.setTimeout(() => {
           onComplete();
-        }, 320);
+        }, 160);
       }
     };
 

@@ -205,6 +205,7 @@ export function applyRuntimeEnv(env?: Record<string, unknown>): void {
     'ALLOWED_LOGIN_EMAILS',
     'DEVELOPER_EMAIL',
     'DEVELOPER_PASSCODE',
+    'BACKUP_RESTORE_PASSWORD',
     'ALLOWED_CORS_ORIGINS',
   ];
   const procEnv = typeof process !== 'undefined' && process.env ? process.env : undefined;
@@ -1042,263 +1043,216 @@ function applyRestoredInvoiceDiscounts(
   return unpacked;
 }
 
-export async function refreshLocalMemoryFromSupabase(): Promise<void> {
+let refreshInFlight: Promise<void> | null = null;
+let lastCloudRefreshAt = 0;
+let didRunLegacyCleanupOnce = false;
+
+export async function refreshLocalMemoryFromSupabase(options?: { force?: boolean }): Promise<void> {
   if (!supabase || !supabaseStatus.connected) return;
 
-  const priorDiscountByInvoice = buildPriorDiscountMap(memoryStore.ledger);
+  const now = Date.now();
+  if (!options?.force && lastCloudRefreshAt > 0 && now - lastCloudRefreshAt < 5000) {
+    return;
+  }
+  if (refreshInFlight) {
+    return refreshInFlight;
+  }
 
-  try {
-    const [p, cloudLedger, c, s, cat, al, lp, discAuditRes] = await Promise.all([
-      supabase.from('products').select('*').order('id', { ascending: true }),
-      fetchCloudLedgerRows(),
-      supabase.from('cashiers').select('*'),
-      supabase.from('admin_settings').select('*').eq('id', 1).single(),
-      supabase.from('categories').select('name'),
-      supabase.from('audit_logs').select('*').order('timestamp', { ascending: false }).limit(100),
-      supabase.from('loose_packets').select('*').order('createdAt', { ascending: false }),
-      supabase
-        .from('audit_logs')
-        .select('*')
-        .eq('action', 'INVOICE_DISCOUNT_SYNC')
-        .order('timestamp', { ascending: false })
-        .limit(500),
-    ]);
+  refreshInFlight = (async () => {
+    const priorDiscountByInvoice = buildPriorDiscountMap(memoryStore.ledger);
 
-    // Proactively remove legacy registered email members table rows & developer row from Supabase
-    await supabase.from('authorized_email_members').delete().neq('id', '').then(() => null, () => null);
-    await supabase.from('cashiers').delete().eq('role', 'Developer').then(() => null, () => null);
+    try {
+      const [
+        p,
+        cloudLedger,
+        c,
+        s,
+        cat,
+        al,
+        lp,
+        discAuditRes,
+        purchases,
+        gstPays,
+        vouchers,
+        parties,
+        returns,
+        assets,
+        closings,
+      ] = await Promise.all([
+        supabase.from('products').select('*').order('id', { ascending: true }),
+        fetchCloudLedgerRows(),
+        supabase.from('cashiers').select('*'),
+        supabase.from('admin_settings').select('*').eq('id', 1).single(),
+        supabase.from('categories').select('name'),
+        supabase.from('audit_logs').select('*').order('timestamp', { ascending: false }).limit(100),
+        supabase.from('loose_packets').select('*').order('createdAt', { ascending: false }),
+        supabase
+          .from('audit_logs')
+          .select('*')
+          .eq('action', 'INVOICE_DISCOUNT_SYNC')
+          .order('timestamp', { ascending: false })
+          .limit(500),
+        getAllPurchaseTransactions(),
+        getAllGstPayments(),
+        getAllAccountVouchers(),
+        getAllPartyAccounts(),
+        getAllReturnNotes(),
+        getAllFixedAssets(),
+        getAllDrawerClosings(),
+      ]);
 
-    if (!p.error && Array.isArray(p.data)) {
-      memoryStore.products = p.data.map(r => {
-        const gstPct = (r.gstPercent !== null && r.gstPercent !== undefined && Number.isFinite(Number(r.gstPercent))) ? Number(r.gstPercent) : 5;
-        const cost = Number(r.costPrice || 0);
-        const basePrice = r.sellingPriceWD !== null && r.sellingPriceWD !== undefined && Number(r.sellingPriceWD) > 0 ? Number(r.sellingPriceWD) : Number(r.sellingPrice || 0);
-        const gstAmount = (cost * gstPct) / 100;
-        const sellingWithGst = (r.sellingPriceWithGst !== null && r.sellingPriceWithGst !== undefined) ? Number(r.sellingPriceWithGst) : (basePrice + gstAmount);
-        return {
-          ...r,
-          id: Number(r.id),
-          hsnCode: r.hsnCode || '',
-          gstPercent: gstPct,
-          costPrice: cost,
-          sellingPriceWD: basePrice,
-          sellingPriceWithGst: sellingWithGst,
-          sellingPrice: sellingWithGst > 0 ? sellingWithGst : Number(r.sellingPrice || 0),
-          stock: Number(r.stock),
-          minStockLevel: Number(r.minStockLevel),
-        };
-      });
-    }
+      // Run legacy table cleanup at most once per runtime instance (non-blocking)
+      if (!didRunLegacyCleanupOnce) {
+        didRunLegacyCleanupOnce = true;
+        void Promise.all([
+          supabase.from('authorized_email_members').delete().neq('id', '').then(() => null, () => null),
+          supabase.from('cashiers').delete().eq('role', 'Developer').then(() => null, () => null),
+        ]);
+      }
 
-    const localDiscountLogs = memoryStore.auditLogs.filter(
-      (l) => l?.action === 'INVOICE_DISCOUNT_SYNC'
-    );
-
-    if (cloudLedger.hadCloudSuccess) {
-      const unpacked = unpackLedgerRows(cloudLedger.invoiceRows, cloudLedger.saleTxRows);
-      memoryStore.ledger = applyRestoredInvoiceDiscounts(
-        unpacked,
-        priorDiscountByInvoice,
-        memoryStore.auditLogs,
-        !discAuditRes.error ? discAuditRes.data : null,
-        !al.error ? al.data : null
-      );
-    }
-    if (!c.error && Array.isArray(c.data) && c.data.length > 0) {
-      let cashierRows = c.data;
-      const cleanupMarkerId = 'cleanup-cashiers-keep-admin-dev-priya-20261205';
-      const { data: markerRow } = await supabase
-        .from('audit_logs')
-        .select('id')
-        .eq('id', cleanupMarkerId)
-        .maybeSingle();
-
-      if (!markerRow) {
-        const keepLoginIds = new Set(['admin', 'developer', 'priya']);
-        const rowsToDelete = cashierRows.filter((row: any) => {
-          const loginKey = String(row?.loginId || '').trim().toLowerCase();
-          const roleKey = String(row?.role || '').trim().toLowerCase();
-          return !keepLoginIds.has(loginKey) && roleKey !== 'system admin' && roleKey !== 'developer';
+      if (!p.error && Array.isArray(p.data)) {
+        memoryStore.products = p.data.map(r => {
+          const gstPct = (r.gstPercent !== null && r.gstPercent !== undefined && Number.isFinite(Number(r.gstPercent))) ? Number(r.gstPercent) : 5;
+          const cost = Number(r.costPrice || 0);
+          const basePrice = r.sellingPriceWD !== null && r.sellingPriceWD !== undefined && Number(r.sellingPriceWD) > 0 ? Number(r.sellingPriceWD) : Number(r.sellingPrice || 0);
+          const gstAmount = (cost * gstPct) / 100;
+          const sellingWithGst = (r.sellingPriceWithGst !== null && r.sellingPriceWithGst !== undefined) ? Number(r.sellingPriceWithGst) : (basePrice + gstAmount);
+          return {
+            ...r,
+            id: Number(r.id),
+            hsnCode: r.hsnCode || '',
+            gstPercent: gstPct,
+            costPrice: cost,
+            sellingPriceWD: basePrice,
+            sellingPriceWithGst: sellingWithGst,
+            sellingPrice: sellingWithGst > 0 ? sellingWithGst : Number(r.sellingPrice || 0),
+            stock: Number(r.stock),
+            minStockLevel: Number(r.minStockLevel),
+          };
         });
-        if (rowsToDelete.length > 0) {
-          const idsToDelete = rowsToDelete.map((r: any) => r.id).filter(Boolean);
-          const { error: delErr } = await supabase
-            .from('cashiers')
-            .delete()
-            .in('id', idsToDelete);
-          if (!delErr) {
-            cashierRows = cashierRows.filter((row: any) => !idsToDelete.includes(row.id));
-            await supabase
-              .from('audit_logs')
-              .upsert([
-                {
-                  id: cleanupMarkerId,
-                  timestamp: getIstDateTimeStr(),
-                  action: 'CLEANUP_USERS',
-                  performedBy: 'SYSTEM ADMIN',
-                  details: `Removed ${rowsToDelete.length} user(s) (${rowsToDelete
-                    .map((r: any) => r.loginId || r.name)
-                    .join(', ')}), retaining admin, developer, and priya.`,
-                },
-              ])
-              .then(() => null, () => null);
-          }
-        } else {
-          await supabase
-            .from('audit_logs')
-            .upsert([
-              {
-                id: cleanupMarkerId,
-                timestamp: getIstDateTimeStr(),
-                action: 'CLEANUP_USERS',
-                performedBy: 'SYSTEM ADMIN',
-                details: 'Verified only admin, developer, and priya users remain.',
-              },
-            ])
-            .then(() => null, () => null);
+      }
+
+      const localDiscountLogs = memoryStore.auditLogs.filter(
+        (l) => l?.action === 'INVOICE_DISCOUNT_SYNC'
+      );
+
+      if (cloudLedger.hadCloudSuccess) {
+        const unpacked = unpackLedgerRows(cloudLedger.invoiceRows, cloudLedger.saleTxRows);
+        memoryStore.ledger = applyRestoredInvoiceDiscounts(
+          unpacked,
+          priorDiscountByInvoice,
+          memoryStore.auditLogs,
+          !discAuditRes.error ? discAuditRes.data : null,
+          !al.error ? al.data : null
+        );
+      }
+      if (!c.error && Array.isArray(c.data) && c.data.length > 0) {
+        memoryStore.cashiers = c.data.filter((row: any) => row?.role !== 'Developer');
+      }
+      if (s.data) memoryStore.settings = deserializeAdminSettingsFromDb(s.data);
+      if (!cat.error && Array.isArray(cat.data)) memoryStore.categories = cat.data.map(r => r.name);
+      if (!al.error && Array.isArray(al.data)) {
+        const mergedAuditMap = new Map<string, AdminAuditLog>();
+        for (const row of al.data) {
+          if (row?.id) mergedAuditMap.set(String(row.id), row);
         }
-      }
-      memoryStore.cashiers = cashierRows.filter((row: any) => row?.role !== 'Developer');
-    }
-    if (s.data) memoryStore.settings = deserializeAdminSettingsFromDb(s.data);
-    if (!cat.error && Array.isArray(cat.data)) memoryStore.categories = cat.data.map(r => r.name);
-    if (!al.error && Array.isArray(al.data)) {
-      const mergedAuditMap = new Map<string, AdminAuditLog>();
-      for (const row of al.data) {
-        if (row?.id) mergedAuditMap.set(String(row.id), row);
-      }
-      if (!discAuditRes.error && Array.isArray(discAuditRes.data)) {
-        for (const row of discAuditRes.data) {
+        if (!discAuditRes.error && Array.isArray(discAuditRes.data)) {
+          for (const row of discAuditRes.data) {
+            if (row?.id && !mergedAuditMap.has(String(row.id))) {
+              mergedAuditMap.set(String(row.id), row);
+            }
+          }
+        }
+        for (const row of localDiscountLogs) {
           if (row?.id && !mergedAuditMap.has(String(row.id))) {
             mergedAuditMap.set(String(row.id), row);
           }
         }
+        memoryStore.auditLogs = Array.from(mergedAuditMap.values()).sort((a, b) =>
+          String(b.timestamp || '').localeCompare(String(a.timestamp || ''))
+        );
       }
-      for (const row of localDiscountLogs) {
-        if (row?.id && !mergedAuditMap.has(String(row.id))) {
-          mergedAuditMap.set(String(row.id), row);
-        }
-      }
+      if (!lp.error && Array.isArray(lp.data)) memoryStore.loosePackets = lp.data.map(r => ({
+        ...r,
+        productId: Number(r.productId),
+        measuredGramsOrMl: Number(r.measuredGramsOrMl),
+        quantityInBaseUnit: Number(r.quantityInBaseUnit),
+        unitPrice: Number(r.unitPrice),
+        calculatedPrice: Number(r.calculatedPrice)
+      }));
 
-      // Backfill any invoice discounts present in memoryStore.ledger that lack a cloud INVOICE_DISCOUNT_SYNC record
-      const cloudDiscountInvSet = new Set<string>();
-      if (!discAuditRes.error && Array.isArray(discAuditRes.data)) {
-        for (const row of discAuditRes.data) {
-          const parsed = parseInvoiceDiscountFromAuditDetails(row?.details);
-          if (parsed?.invoiceNo) cloudDiscountInvSet.add(parsed.invoiceNo);
-        }
-      }
-      const ledgerDiscTotals = buildPriorDiscountMap(memoryStore.ledger);
-      const ledgerDateByInv = new Map<string, { saleDate: string; cashierName: string }>();
-      for (const row of memoryStore.ledger) {
-        if (row.invoiceNo && !ledgerDateByInv.has(row.invoiceNo)) {
-          ledgerDateByInv.set(row.invoiceNo, {
-            saleDate: String(row.saleDate || getIstDateTimeStr()),
-            cashierName: String(row.cashierName || 'Society Administrator'),
-          });
-        }
-      }
-      const logsToBackfill: AdminAuditLog[] = [];
-      for (const [invNo, disc] of ledgerDiscTotals.entries()) {
-        if (disc > 0 && !cloudDiscountInvSet.has(invNo)) {
-          const safeInvId = invNo.replace(/[^a-zA-Z0-9_-]/g, '_');
-          const logId = `inv-disc-${safeInvId}`;
-          const meta = ledgerDateByInv.get(invNo);
-          const existingLocal = mergedAuditMap.get(logId);
-          const backfillLog: AdminAuditLog = existingLocal || {
-            id: logId,
-            timestamp: meta?.saleDate || getIstDateTimeStr(),
-            action: 'INVOICE_DISCOUNT_SYNC',
-            performedBy: meta?.cashierName || 'Society Administrator',
-            details: `[INVOICE_DISCOUNT_TX:${JSON.stringify({
-              invoiceNo: invNo,
-              saleDate: meta?.saleDate || '',
-              discount: Number(disc.toFixed(2)),
-            })}] Bill Discount Allowed ₹${disc.toFixed(2)} on ${invNo}`,
-          };
-          mergedAuditMap.set(logId, backfillLog);
-          logsToBackfill.push(backfillLog);
-        }
-      }
-      if (logsToBackfill.length > 0) {
-        try {
-          await supabase.from('audit_logs').upsert(logsToBackfill);
-        } catch (err) {
-          console.warn('[Supabase Notice] backfill discount audit logs:', err);
-        }
-      }
+      // Keep extended datasets synced in memory without redundant write-backs on read
+      memoryStore.purchaseTransactions = purchases;
+      memoryStore.gstPayments = gstPays;
+      memoryStore.accountVouchers = vouchers;
+      memoryStore.partyAccounts = parties;
+      memoryStore.returnNotes = returns;
+      memoryStore.fixedAssets = assets;
+      memoryStore.drawerClosings = closings;
 
-      memoryStore.auditLogs = Array.from(mergedAuditMap.values()).sort((a, b) =>
-        String(b.timestamp || '').localeCompare(String(a.timestamp || ''))
-      );
+      lastCloudRefreshAt = Date.now();
+      console.log(`[Supabase Sync] Fast parallel refresh complete (${memoryStore.ledger.length} ledger items, ${memoryStore.products.length} products)`);
+    } catch (e) {
+      console.error('[Supabase Sync Error]', e);
+    } finally {
+      refreshInFlight = null;
     }
-    if (!lp.error && Array.isArray(lp.data)) memoryStore.loosePackets = lp.data.map(r => ({
-      ...r,
-      productId: Number(r.productId),
-      measuredGramsOrMl: Number(r.measuredGramsOrMl),
-      quantityInBaseUnit: Number(r.quantityInBaseUnit),
-      unitPrice: Number(r.unitPrice),
-      calculatedPrice: Number(r.calculatedPrice)
-    }));
+  })();
 
-    // Load and synchronize all 7 extended accounting tables directly with Supabase
-    const [purchases, gstPays, vouchers, parties, returns, assets, closings] = await Promise.all([
-      getAllPurchaseTransactions(),
-      getAllGstPayments(),
-      getAllAccountVouchers(),
-      getAllPartyAccounts(),
-      getAllReturnNotes(),
-      getAllFixedAssets(),
-      getAllDrawerClosings(),
-    ]);
+  return refreshInFlight;
+}
 
-    if (purchases.length > 0) {
-      await smartUpsertToSupabase(
-        'purchase_transactions',
-        purchases.map(serializeExtendedPurchaseTxForSupabase)
-      );
-    }
-    if (gstPays.length > 0) {
-      await smartUpsertToSupabase(
-        'gst_payments',
-        gstPays.map(serializeGstPaymentForSupabase)
-      );
-    }
-    if (vouchers.length > 0) {
-      await smartUpsertToSupabase(
-        'account_vouchers',
-        vouchers.map(serializeAccountVoucherForSupabase)
-      );
-    }
-    if (parties.length > 0) {
-      await smartUpsertToSupabase(
-        'party_accounts',
-        parties.map(serializeExtendedPartyAccountForSupabase)
-      );
-    }
-    if (returns.length > 0) {
-      await smartUpsertToSupabase(
-        'return_notes',
-        returns.map(serializeReturnNoteForSupabase)
-      );
-    }
-    if (assets.length > 0) {
-      await smartUpsertToSupabase(
-        'fixed_assets',
-        assets.map(serializeFixedAssetForSupabase)
-      );
-    }
-    if (closings.length > 0) {
-      await smartUpsertToSupabase(
-        'drawer_closings',
-        closings.map(serializeDrawerClosingForSupabase)
-      );
-    }
-
-    console.log(`[Supabase Sync] Direct cloud tables refreshed (${memoryStore.ledger.length} ledger items, ${memoryStore.products.length} products)`);
-  } catch (e) {
-    console.error('[Supabase Sync Error]', e);
+export async function getBootstrapStoreData(options?: { forceRefresh?: boolean }) {
+  const status = await verifyLiveSupabaseConnection({ reconnect: false });
+  if (status.connected) {
+    await refreshLocalMemoryFromSupabase({ force: Boolean(options?.forceRefresh) });
   }
+  const locks = await loadLatestCashierLocks().catch(() => compactCashierLocks(memoryStore.cashierLocks));
+  const safeCashiers = memoryStore.cashiers
+    .filter((c) => c.role !== 'Developer')
+    .map((c) => {
+      const safe = { ...sanitizeCashierForClient(applyCashierLockState(c, locks)) } as any;
+      delete safe.isDeveloper;
+      return safe;
+    });
+
+  return {
+    cloudStatus: status,
+    products: memoryStore.products,
+    ledger: memoryStore.ledger,
+    cashiers: safeCashiers,
+    settings: memoryStore.settings,
+    categories: memoryStore.categories,
+    auditLogs: memoryStore.auditLogs,
+    loosePackets: memoryStore.loosePackets,
+    purchases: memoryStore.purchaseTransactions,
+    gstPayments: memoryStore.gstPayments,
+    accountVouchers: memoryStore.accountVouchers,
+    parties: memoryStore.partyAccounts,
+    returnNotes: memoryStore.returnNotes,
+    fixedAssets: memoryStore.fixedAssets,
+    drawerClosings: memoryStore.drawerClosings,
+  };
+}
+
+export async function getPublicBootstrapData() {
+  const [status, cashiers, settings] = await Promise.all([
+    verifyLiveSupabaseConnection({ reconnect: false }),
+    getAllCashiers().catch(() => memoryStore.cashiers),
+    getAdminSettings().catch(() => memoryStore.settings),
+  ]);
+  const safeCashiers = (Array.isArray(cashiers) ? cashiers : [])
+    .filter((c) => c.role !== 'Developer')
+    .map((c) => {
+      const safe = { ...sanitizeCashierForClient(c) } as any;
+      delete safe.isDeveloper;
+      return safe;
+    });
+  return {
+    cloudStatus: status,
+    cashiers: safeCashiers,
+    settings,
+  };
 }
 
 export async function syncStoreToSupabase(): Promise<{ success: boolean; message: string }> {
@@ -5662,6 +5616,26 @@ export function resolveSafeBackupFile(_filename: string): string | null {
 
 export function deleteServerBackupSnapshot(_filename: string): boolean {
   return false;
+}
+
+const DEFAULT_BACKUP_RESTORE_HASH =
+  'scrypt$626085c970191ef139195c04$f3e6b99711b2a3cdf28afb299accc86ca91540a8915b95138b9c2fc05d7dab69';
+
+export function verifyBackupRestorePassword(candidate: unknown): boolean {
+  const raw = typeof candidate === 'string' ? candidate.trim() : '';
+  if (!raw) return false;
+
+  const envOverride = String(process.env.BACKUP_RESTORE_PASSWORD || '').trim();
+  if (envOverride) {
+    if (envOverride.startsWith('scrypt$')) {
+      return verifyPassword(raw, envOverride);
+    }
+    const a = crypto.createHash('sha256').update(raw).digest();
+    const b = crypto.createHash('sha256').update(envOverride).digest();
+    return crypto.timingSafeEqual(a, b);
+  }
+
+  return verifyPassword(raw, DEFAULT_BACKUP_RESTORE_HASH);
 }
 
 export async function restoreDatabaseFromBackup(rawPayload: any): Promise<{

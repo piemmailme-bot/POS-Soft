@@ -10,6 +10,8 @@ import {
   disconnectSupabase,
   syncStoreToSupabase,
   refreshLocalMemoryFromSupabase,
+  getBootstrapStoreData,
+  getPublicBootstrapData,
   getAllProducts,
   createProduct,
   updateProduct,
@@ -40,6 +42,7 @@ import {
   resolveSafeBackupFile,
   deleteServerBackupSnapshot,
   restoreDatabaseFromBackup,
+  verifyBackupRestorePassword,
   getDatabaseTablesOverview,
   getDatabaseTableRows,
   resetUserOrAdminPassword,
@@ -220,7 +223,7 @@ export function createApiApp(options: CreateApiAppOptions = {}): express.Express
     res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, PATCH, DELETE, OPTIONS');
     res.setHeader(
       'Access-Control-Allow-Headers',
-      'Content-Type, Authorization, Cache-Control, Pragma'
+      'Content-Type, Authorization, Cache-Control, Pragma, X-Restore-Password'
     );
     if (req.method === 'OPTIONS') {
       return res.sendStatus(200);
@@ -485,8 +488,29 @@ export function createApiApp(options: CreateApiAppOptions = {}): express.Express
   });
 
   app.get('/api/supabase/refresh', requireLoggedInAuthorizedMember, async (req, res) => {
-    await refreshLocalMemoryFromSupabase();
+    await refreshLocalMemoryFromSupabase({ force: true });
     res.json({ success: true });
+  });
+
+  app.get('/api/public-bootstrap', async (_req, res) => {
+    try {
+      const payload = await getPublicBootstrapData();
+      res.json(payload);
+    } catch (error) {
+      console.error('Error in /api/public-bootstrap:', error);
+      res.status(500).json({ error: 'Failed to load public bootstrap data' });
+    }
+  });
+
+  app.get('/api/bootstrap', requireLoggedInAuthorizedMember, async (req, res) => {
+    try {
+      const forceRefresh = req.query.sync === '1' || req.query.force === '1';
+      const payload = await getBootstrapStoreData({ forceRefresh });
+      res.json(payload);
+    } catch (error) {
+      console.error('Error in /api/bootstrap:', error);
+      res.status(500).json({ error: 'Failed to load workspace bootstrap data' });
+    }
   });
 
   app.get('/api/supabase/diagnose', requireAdminOrDeveloper, async (req, res) => {
@@ -569,8 +593,35 @@ export function createApiApp(options: CreateApiAppOptions = {}): express.Express
     res.json({ success: true });
   });
 
+  app.post('/api/backup/verify-restore-password', requireAdminOrDeveloper, (req, res) => {
+    const password =
+      typeof req.body?.password === 'string'
+        ? req.body.password
+        : String(req.headers['x-restore-password'] || '');
+    if (!verifyBackupRestorePassword(password)) {
+      return res.status(403).json({
+        success: false,
+        error: 'Incorrect restore password. Backup upload remains locked.',
+      });
+    }
+    return res.json({ success: true });
+  });
+
   app.post('/api/backup/restore', requireAdminOrDeveloper, requireCloudStorageActive, async (req, res) => {
     try {
+      const restorePassword =
+        typeof req.headers['x-restore-password'] === 'string'
+          ? req.headers['x-restore-password']
+          : typeof req.body?.restorePassword === 'string'
+          ? req.body.restorePassword
+          : '';
+      if (!verifyBackupRestorePassword(restorePassword)) {
+        return res.status(403).json({
+          success: false,
+          message: 'Valid restore password is required to upload and restore a database backup.',
+        });
+      }
+
       const payload = req.body;
       if (payload?.snapshotFilename) {
         return res.status(400).json({

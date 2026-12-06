@@ -14,6 +14,8 @@ import {
   disconnectSupabase,
   syncStoreToSupabase,
   refreshLocalMemoryFromSupabase,
+  getBootstrapStoreData,
+  getPublicBootstrapData,
   getAllProducts,
   createProduct,
   updateProduct,
@@ -43,6 +45,7 @@ import {
   listServerBackupSnapshots,
   deleteServerBackupSnapshot,
   restoreDatabaseFromBackup,
+  verifyBackupRestorePassword,
   getDatabaseTablesOverview,
   getDatabaseTableRows,
   resetUserOrAdminPassword,
@@ -112,7 +115,7 @@ function buildBaseHeaders(request: Request): Headers {
     Pragma: 'no-cache',
     Expires: '0',
     'Access-Control-Allow-Methods': 'GET, POST, PUT, PATCH, DELETE, OPTIONS',
-    'Access-Control-Allow-Headers': 'Content-Type, Authorization, Cache-Control, Pragma',
+    'Access-Control-Allow-Headers': 'Content-Type, Authorization, Cache-Control, Pragma, X-Restore-Password',
   });
   const origin = request.headers.get('origin');
   if (origin && isAllowedCorsOrigin(request, origin)) {
@@ -539,8 +542,32 @@ export async function handleCloudflareApi(
   if (method === 'GET' && path === '/api/supabase/refresh') {
     const auth = await requireMember(request);
     if (!auth.ok) return auth.response;
-    await refreshLocalMemoryFromSupabase();
+    await refreshLocalMemoryFromSupabase({ force: true });
     return jsonResponse(request, { success: true });
+  }
+
+  if (method === 'GET' && path === '/api/public-bootstrap') {
+    try {
+      const payload = await getPublicBootstrapData();
+      return jsonResponse(request, payload);
+    } catch (error) {
+      console.error('Error in /api/public-bootstrap:', error);
+      return jsonResponse(request, { error: 'Failed to load public bootstrap data' }, 500);
+    }
+  }
+
+  if (method === 'GET' && path === '/api/bootstrap') {
+    const auth = await requireMember(request);
+    if (!auth.ok) return auth.response;
+    try {
+      const forceRefresh =
+        url.searchParams.get('sync') === '1' || url.searchParams.get('force') === '1';
+      const payload = await getBootstrapStoreData({ forceRefresh });
+      return jsonResponse(request, payload);
+    } catch (error) {
+      console.error('Error in /api/bootstrap:', error);
+      return jsonResponse(request, { error: 'Failed to load workspace bootstrap data' }, 500);
+    }
   }
 
   if (method === 'GET' && path === '/api/supabase/diagnose') {
@@ -624,6 +651,27 @@ export async function handleCloudflareApi(
     return jsonResponse(request, { error: 'Snapshot not found' }, 404);
   }
 
+  if (method === 'POST' && path === '/api/backup/verify-restore-password') {
+    const auth = await requireAdmin(request);
+    if (!auth.ok) return auth.response;
+    const body = await readJsonBody(request);
+    const password =
+      typeof body?.password === 'string'
+        ? body.password
+        : String(request.headers.get('x-restore-password') || '');
+    if (!verifyBackupRestorePassword(password)) {
+      return jsonResponse(
+        request,
+        {
+          success: false,
+          error: 'Incorrect restore password. Backup upload remains locked.',
+        },
+        403
+      );
+    }
+    return jsonResponse(request, { success: true });
+  }
+
   if (method === 'POST' && path === '/api/backup/restore') {
     const auth = await requireAdmin(request);
     if (!auth.ok) return auth.response;
@@ -631,6 +679,19 @@ export async function handleCloudflareApi(
     if (cloudErr) return cloudErr;
     try {
       const payload = await readJsonBody(request);
+      const restorePassword =
+        request.headers.get('x-restore-password') ||
+        (typeof payload?.restorePassword === 'string' ? payload.restorePassword : '');
+      if (!verifyBackupRestorePassword(restorePassword)) {
+        return jsonResponse(
+          request,
+          {
+            success: false,
+            message: 'Valid restore password is required to upload and restore a database backup.',
+          },
+          403
+        );
+      }
       if (payload?.snapshotFilename) {
         return jsonResponse(
           request,
