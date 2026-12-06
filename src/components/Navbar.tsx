@@ -2,7 +2,6 @@ import React from 'react';
 import { ShoppingBag, QrCode, Store, Clock, UserCheck, AlertTriangle, Database, RefreshCw, Menu } from 'lucide-react';
 import { SocietyProfile, CashierUser, AdminStoreSettings } from '../types';
 import { getTransactionMode } from '../utils/transactionControl';
-import { fetchWithWakeupRetry } from '../utils/api';
 import type { AppTabId } from './RightSidebar';
 
 interface NavbarProps {
@@ -14,12 +13,10 @@ interface NavbarProps {
   onOpenCloudBackup?: () => void;
   onRefreshAll?: () => void;
   isRefreshingAll?: boolean;
-  refreshNonce?: number;
   currentCashier: CashierUser | null;
   adminSettings?: AdminStoreSettings;
   onOpenMobileSidebar?: () => void;
   cloudStatus?: { connected: boolean; message: string };
-  onCloudStatusChange?: (status: { connected: boolean; message: string }) => void;
 }
 
 export const Navbar: React.FC<NavbarProps> = ({
@@ -31,41 +28,14 @@ export const Navbar: React.FC<NavbarProps> = ({
   onOpenCloudBackup,
   onRefreshAll,
   isRefreshingAll = false,
-  refreshNonce = 0,
   currentCashier,
   adminSettings,
   onOpenMobileSidebar,
   cloudStatus,
-  onCloudStatusChange,
 }) => {
   const [dateTime, setDateTime] = React.useState({ time: '', date: '' });
-  const [dbStatus, setDbStatus] = React.useState({ connected: true, message: '' });
   const [logoFailed, setLogoFailed] = React.useState(false);
-
-  React.useEffect(() => {
-    if (cloudStatus) {
-      setDbStatus(cloudStatus);
-    }
-  }, [cloudStatus]);
-
-  React.useEffect(() => {
-    const fetchStatus = async () => {
-      try {
-        const res = await fetchWithWakeupRetry('/api/supabase/status', { cache: 'no-store' }, 1);
-        const data = await res.json();
-        const next = { connected: Boolean(data?.connected), message: String(data?.message || '') };
-        setDbStatus(next);
-        onCloudStatusChange?.(next);
-      } catch {
-        const next = { connected: false, message: 'Cloud Storage Offline' };
-        setDbStatus(next);
-        onCloudStatusChange?.(next);
-      }
-    };
-    fetchStatus();
-    const interval = setInterval(fetchStatus, 15000);
-    return () => clearInterval(interval);
-  }, [refreshNonce, onCloudStatusChange]);
+  const dbStatus = cloudStatus ?? { connected: true, message: '' };
 
   React.useEffect(() => {
     const updateDateTime = () => {

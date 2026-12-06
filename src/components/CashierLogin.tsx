@@ -147,9 +147,17 @@ export const CashierLogin: React.FC<CashierLoginProps> = ({
   const [isResetModalOpen, setIsResetModalOpen] = useState(false);
   const [logoFailed, setLogoFailed] = useState(false);
 
+  const verifiedAccessTokenRef = React.useRef<string | null>(null);
+  const verifyingAccessTokenRef = React.useRef<string | null>(null);
+
   const verifySupabaseSessionWithServer = React.useCallback(
     async (session: SupabaseSession, showUnauthorizedBanner: boolean) => {
-      if (!session?.access_token) return false;
+      const token = session?.access_token;
+      if (!token) return false;
+      if (verifiedAccessTokenRef.current === token || verifyingAccessTokenRef.current === token) {
+        return true;
+      }
+      verifyingAccessTokenRef.current = token;
       setIsGoogleChecking(true);
       try {
         const res = await fetchWithWakeupRetry(
@@ -157,12 +165,13 @@ export const CashierLogin: React.FC<CashierLoginProps> = ({
           {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ supabaseAccessToken: session.access_token }),
+            body: JSON.stringify({ supabaseAccessToken: token }),
           },
           2
         );
         const data = await res.json();
         if (res.ok && data.authorized && data.email) {
+          verifiedAccessTokenRef.current = token;
           const meta = (session.user?.user_metadata || {}) as Record<string, any>;
           setVerifiedGoogle({
             email: data.email,
@@ -176,6 +185,7 @@ export const CashierLogin: React.FC<CashierLoginProps> = ({
         }
 
         // Unauthorized or invalid Google account — clear Supabase auth session immediately
+        verifiedAccessTokenRef.current = null;
         await signOutSupabaseAuth();
         setVerifiedGoogle(null);
 
@@ -191,11 +201,15 @@ export const CashierLogin: React.FC<CashierLoginProps> = ({
         }
         return false;
       } catch {
+        verifiedAccessTokenRef.current = null;
         if (showUnauthorizedBanner) {
           setErrorMessage('Could not reach server to verify Google Sign-In. Please retry.');
         }
         return false;
       } finally {
+        if (verifyingAccessTokenRef.current === token) {
+          verifyingAccessTokenRef.current = null;
+        }
         setIsGoogleChecking(false);
       }
     },
@@ -361,6 +375,7 @@ export const CashierLogin: React.FC<CashierLoginProps> = ({
   };
 
   const handleSwitchGoogleAccount = async () => {
+    verifiedAccessTokenRef.current = null;
     await signOutSupabaseAuth();
     setVerifiedGoogle(null);
     setRejectedEmail(null);
@@ -482,11 +497,13 @@ export const CashierLogin: React.FC<CashierLoginProps> = ({
         setIsAccountLockedError(true);
         setPassword('');
       } else if (res.status === 403 && data.unauthorizedEmail) {
+        verifiedAccessTokenRef.current = null;
         await signOutSupabaseAuth();
         setVerifiedGoogle(null);
         setRejectedEmail(data.email || verifiedGoogle.email);
         setIsUnauthorizedEmail(true);
       } else if (data.requiresGoogleSignIn) {
+        verifiedAccessTokenRef.current = null;
         await signOutSupabaseAuth();
         setVerifiedGoogle(null);
       }

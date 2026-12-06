@@ -249,10 +249,29 @@ export default function App() {
     reconnecting: false,
   });
 
+  const lastCloudCheckAtRef = useRef<number>(0);
+
   const checkCloudStorageStatus = useCallback(async (reconnect = false): Promise<boolean> => {
+    lastCloudCheckAtRef.current = Date.now();
+    const updateStatus = (next: {
+      connected: boolean;
+      checked: boolean;
+      message: string;
+      reconnecting: boolean;
+    }) => {
+      setCloudStatus((prev) =>
+        prev.connected === next.connected &&
+        prev.checked === next.checked &&
+        prev.message === next.message &&
+        prev.reconnecting === next.reconnecting
+          ? prev
+          : next
+      );
+    };
+
     try {
       if (reconnect) {
-        setCloudStatus((prev) => ({ ...prev, reconnecting: true }));
+        setCloudStatus((prev) => (prev.reconnecting ? prev : { ...prev, reconnecting: true }));
       }
       const res = await fetchWithWakeupRetry(
         `/api/supabase/status${reconnect ? '?reconnect=1' : ''}`,
@@ -265,7 +284,7 @@ export default function App() {
 
       if (!res.ok) {
         const serverMsg = String(data?.message || data?.error || '').trim();
-        setCloudStatus({
+        updateStatus({
           connected: false,
           checked: true,
           message:
@@ -277,7 +296,7 @@ export default function App() {
       }
 
       if (!data) {
-        setCloudStatus({
+        updateStatus({
           connected: false,
           checked: true,
           message:
@@ -288,7 +307,7 @@ export default function App() {
       }
 
       const isConnected = Boolean(data?.connected);
-      setCloudStatus({
+      updateStatus({
         connected: isConnected,
         checked: true,
         message: String(
@@ -301,7 +320,7 @@ export default function App() {
       });
       return isConnected;
     } catch {
-      setCloudStatus({
+      updateStatus({
         connected: false,
         checked: true,
         message: 'Unable to reach Cloud Storage server.',
@@ -311,13 +330,38 @@ export default function App() {
     }
   }, []);
 
+  // Poll cloud status only while signed in and tab is visible (every 5 minutes) to minimize serverless API requests
   useEffect(() => {
-    checkCloudStorageStatus(false);
+    if (!currentCashier) return;
+
+    const CLOUD_POLL_INTERVAL_MS = 5 * 60 * 1000;
+    const MIN_VISIBILITY_RECHECK_MS = 2 * 60 * 1000;
+
+    if (Date.now() - lastCloudCheckAtRef.current > MIN_VISIBILITY_RECHECK_MS) {
+      void checkCloudStorageStatus(false);
+    }
+
     const interval = window.setInterval(() => {
-      checkCloudStorageStatus(false);
-    }, 30000);
-    return () => window.clearInterval(interval);
-  }, [checkCloudStorageStatus]);
+      if (document.visibilityState === 'visible') {
+        void checkCloudStorageStatus(false);
+      }
+    }, CLOUD_POLL_INTERVAL_MS);
+
+    const handleVisibilityChange = () => {
+      if (
+        document.visibilityState === 'visible' &&
+        Date.now() - lastCloudCheckAtRef.current >= MIN_VISIBILITY_RECHECK_MS
+      ) {
+        void checkCloudStorageStatus(false);
+      }
+    };
+
+    document.addEventListener('visibilitychange', handleVisibilityChange);
+    return () => {
+      window.clearInterval(interval);
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
+    };
+  }, [currentCashier, checkCloudStorageStatus]);
 
   const ensureCloudStorageActive = useCallback((): boolean => {
     if (!cloudStatus.connected) {
@@ -977,6 +1021,7 @@ export default function App() {
       .then((data) => {
         if (!active || !data) return;
         if (data.cloudStatus) {
+          lastCloudCheckAtRef.current = Date.now();
           const isConn = Boolean(data.cloudStatus.connected);
           setCloudStatus({
             connected: isConn,
@@ -1016,12 +1061,17 @@ export default function App() {
 
     const unsubscribe = onSessionInvalidated(forceSignOutWithReason);
 
+    const SESSION_POLL_INTERVAL_MS = 5 * 60 * 1000;
+    const MIN_SESSION_RECHECK_MS = 2 * 60 * 1000;
+    let lastSessionCheckAt = Date.now();
+
     const checkSession = async () => {
       const token = getSessionToken();
       if (!token) {
         forceSignOutWithReason('Session token missing. Please sign in.');
         return;
       }
+      lastSessionCheckAt = Date.now();
       try {
         const res = await authFetch('/api/auth/session', { cache: 'no-store' });
         if (res.status === 401) {
@@ -1033,10 +1083,26 @@ export default function App() {
       }
     };
 
-    const timer = window.setInterval(checkSession, 30000);
+    const timer = window.setInterval(() => {
+      if (document.visibilityState === 'visible') {
+        void checkSession();
+      }
+    }, SESSION_POLL_INTERVAL_MS);
+
+    const handleVisibilityChange = () => {
+      if (
+        document.visibilityState === 'visible' &&
+        Date.now() - lastSessionCheckAt >= MIN_SESSION_RECHECK_MS
+      ) {
+        void checkSession();
+      }
+    };
+
+    document.addEventListener('visibilitychange', handleVisibilityChange);
     return () => {
       unsubscribe();
       window.clearInterval(timer);
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
     };
   }, [currentCashier, reloadStoreData]);
 
@@ -2751,17 +2817,8 @@ export default function App() {
           }
           onRefreshAll={handleGlobalRefresh}
           isRefreshingAll={isRefreshingStore}
-          refreshNonce={refreshNonce}
           onOpenMobileSidebar={() => setIsMobileSidebarOpen(true)}
           cloudStatus={{ connected: cloudStatus.connected, message: cloudStatus.message }}
-          onCloudStatusChange={(next) =>
-            setCloudStatus((prev) => ({
-              ...prev,
-              connected: next.connected,
-              checked: true,
-              message: next.message || prev.message,
-            }))
-          }
         />
 
         {/* Workspace Body: Main Content (Left) + Categorized Right Sidebar */}
