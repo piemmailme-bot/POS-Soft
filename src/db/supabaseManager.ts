@@ -1046,6 +1046,7 @@ function applyRestoredInvoiceDiscounts(
 let refreshInFlight: Promise<void> | null = null;
 let lastCloudRefreshAt = 0;
 let didRunLegacyCleanupOnce = false;
+let didRunExpiryClearMigrationOnce = false;
 
 export async function refreshLocalMemoryFromSupabase(options?: { force?: boolean }): Promise<void> {
   if (!supabase || !supabaseStatus.connected) return;
@@ -1130,6 +1131,50 @@ export async function refreshLocalMemoryFromSupabase(options?: { force?: boolean
             minStockLevel: Number(r.minStockLevel),
           };
         });
+
+        // One-time guarded cleanup: clear pre-existing expiry dates from all products so fresh dates can be entered
+        if (!didRunExpiryClearMigrationOnce) {
+          didRunExpiryClearMigrationOnce = true;
+          try {
+            const { data: migRow, error: migCheckErr } = await supabase
+              .from('audit_logs')
+              .select('id')
+              .eq('id', 'mig-clear-product-expiry-2026-12-07')
+              .limit(1);
+            if (!migCheckErr && (!Array.isArray(migRow) || migRow.length === 0)) {
+              const productsWithExpiry = memoryStore.products.filter(
+                (prod) => prod.expiryDate && String(prod.expiryDate).trim() !== ''
+              );
+              if (productsWithExpiry.length > 0) {
+                const idsToClear = productsWithExpiry.map((prod) => prod.id);
+                const { error: clearErr } = await supabase
+                  .from('products')
+                  .update({ expiryDate: '' })
+                  .in('id', idsToClear);
+                if (!clearErr) {
+                  memoryStore.products = memoryStore.products.map((prod) => ({
+                    ...prod,
+                    expiryDate: '',
+                  }));
+                }
+              }
+              await supabase
+                .from('audit_logs')
+                .upsert([
+                  {
+                    id: 'mig-clear-product-expiry-2026-12-07',
+                    timestamp: getIstDateTimeStr(),
+                    action: 'EXPIRY_DATES_CLEARED',
+                    performedBy: 'SYSTEM ADMIN',
+                    details: `Cleared pre-existing expiry dates from ${productsWithExpiry.length} product(s) so fresh expiry dates can be entered.`,
+                  },
+                ])
+                .then(() => null, () => null);
+            }
+          } catch (migErr) {
+            console.error('[Supabase Migration Error] clear product expiry dates:', migErr);
+          }
+        }
       }
 
       const localDiscountLogs = memoryStore.auditLogs.filter(
@@ -3321,6 +3366,16 @@ function normalizePurchaseTransaction(raw: Partial<PurchaseTransaction>): Purcha
     sgstAmount: Number((raw.sgstAmount !== undefined ? raw.sgstAmount : computedGst / 2).toFixed(2)),
     totalGstAmount: Number((raw.totalGstAmount !== undefined ? raw.totalGstAmount : computedGst).toFixed(2)),
     totalAmount: Number(totalAmt.toFixed(2)),
+    isManualGst: Boolean(raw.isManualGst),
+    manualGstPaid:
+      raw.manualGstPaid !== undefined && Number.isFinite(Number(raw.manualGstPaid))
+        ? Number(Number(raw.manualGstPaid).toFixed(2))
+        : undefined,
+    autoGstAmount:
+      raw.autoGstAmount !== undefined && Number.isFinite(Number(raw.autoGstAmount))
+        ? Number(Number(raw.autoGstAmount).toFixed(2))
+        : undefined,
+    gstAdjustmentReason: raw.gstAdjustmentReason ? String(raw.gstAdjustmentReason).trim() : '',
     commissionType,
     commissionPercent,
     commissionAmount,
@@ -3395,6 +3450,13 @@ function serializePurchaseTxForSupabase(tx: PurchaseTransaction) {
 function serializeExtendedPurchaseTxForSupabase(tx: PurchaseTransaction) {
   return {
     ...serializePurchaseTxForSupabase(tx),
+    isManualGst: Boolean(tx.isManualGst),
+    manualGstPaid:
+      tx.manualGstPaid !== undefined && Number.isFinite(Number(tx.manualGstPaid))
+        ? Number(Number(tx.manualGstPaid).toFixed(2))
+        : undefined,
+    autoGstAmount: tx.autoGstAmount !== undefined ? tx.autoGstAmount : tx.totalGstAmount,
+    gstAdjustmentReason: tx.gstAdjustmentReason || '',
     commissionType: tx.commissionType || 'NONE',
     commissionPercent: tx.commissionPercent || 0,
     commissionAmount: tx.commissionAmount || 0,
@@ -3411,6 +3473,12 @@ function mergePurchaseAuditFields(
   if (!existing) return fromAudit;
   return normalizePurchaseTransaction({
     ...existing,
+    isManualGst: Boolean(existing.isManualGst || fromAudit.isManualGst),
+    manualGstPaid:
+      existing.manualGstPaid !== undefined ? existing.manualGstPaid : fromAudit.manualGstPaid,
+    autoGstAmount:
+      existing.autoGstAmount !== undefined ? existing.autoGstAmount : fromAudit.autoGstAmount,
+    gstAdjustmentReason: existing.gstAdjustmentReason || fromAudit.gstAdjustmentReason || '',
     commissionType:
       Number(existing.commissionAmount || 0) > 0
         ? existing.commissionType
@@ -3523,7 +3591,14 @@ export async function addPurchaseTransaction(
   saveStoreToDisk();
 
   let syncedToCloud = false;
-  let needAuditMirror = Number(tx.commissionAmount || 0) > 0;
+  let needAuditMirror = Number(tx.commissionAmount || 0) > 0 || Boolean(tx.isManualGst);
+  const manualGstSummary = tx.isManualGst
+    ? `, Manual Invoice GST Paid: ₹${Number(
+        tx.manualGstPaid !== undefined ? tx.manualGstPaid : tx.totalGstAmount
+      ).toFixed(2)}${
+        tx.autoGstAmount !== undefined ? ` (Auto @ ${tx.gstPercent}%: ₹${tx.autoGstAmount.toFixed(2)})` : ''
+      }${tx.gstAdjustmentReason ? ` [${tx.gstAdjustmentReason}]` : ''}`
+    : '';
   if (supabase && supabaseStatus.connected) {
     try {
       const saveRes = await smartUpsertToSupabase('purchase_transactions', [
@@ -3538,7 +3613,7 @@ export async function addPurchaseTransaction(
         needAuditMirror = true;
       }
       if (needAuditMirror) {
-        const summary = `${tx.purchaseRef} | ${tx.entryType} | +${tx.addedQuantity} ${tx.unit} "${tx.productName}" (Total: ₹${tx.totalAmount.toFixed(2)}${tx.commissionAmount ? `, Comm: ₹${tx.commissionAmount.toFixed(2)}` : ''})`;
+        const summary = `${tx.purchaseRef} | ${tx.entryType} | +${tx.addedQuantity} ${tx.unit} "${tx.productName}" (Total: ₹${tx.totalAmount.toFixed(2)}${manualGstSummary}${tx.commissionAmount ? `, Comm: ₹${tx.commissionAmount.toFixed(2)}` : ''})`;
         await addAuditLogEntry({
           id: `audit-${tx.id}`,
           timestamp: tx.purchaseDate,
@@ -3564,7 +3639,7 @@ export async function addPurchaseTransaction(
             ? 'PRODUCT_PURCHASE_ADDED'
             : 'EXISTING_STOCK_FILLED',
         performedBy: tx.performedBy,
-        details: `${tx.purchaseRef}: Added +${tx.addedQuantity} ${tx.unit} to "${tx.productName}" (${tx.previousStock} -> ${tx.newStock} ${tx.unit}, ₹${tx.totalAmount.toFixed(2)}${tx.commissionAmount ? `, Comm: ₹${tx.commissionAmount.toFixed(2)}` : ''}).`,
+        details: `${tx.purchaseRef}: Added +${tx.addedQuantity} ${tx.unit} to "${tx.productName}" (${tx.previousStock} -> ${tx.newStock} ${tx.unit}, ₹${tx.totalAmount.toFixed(2)}${manualGstSummary}${tx.commissionAmount ? `, Comm: ₹${tx.commissionAmount.toFixed(2)}` : ''}).`,
       });
     }
   }

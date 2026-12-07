@@ -308,6 +308,10 @@ export interface PurchaseTransaction {
   sgstAmount: number;
   totalGstAmount: number;
   totalAmount: number;
+  isManualGst?: boolean;
+  manualGstPaid?: number;
+  autoGstAmount?: number;
+  gstAdjustmentReason?: string;
   commissionType?: PurchaseCommissionType;
   commissionPercent?: number;
   commissionAmount?: number;

@@ -1170,7 +1170,23 @@ export const PurchaseSummaryManager: React.FC<PurchaseSummaryManagerProps> = ({
                         </td>
                         <td className="py-2.5 px-4 text-right font-mono-code text-amber-800 font-semibold">
                           ₹{Number(tx.totalGstAmount || 0).toFixed(2)}
-                          <span className="block text-[9.5px] text-slate-400">{tx.gstPercent}%</span>
+                          <span className="block text-[9.5px] text-slate-400">
+                            {tx.gstPercent}%
+                            {tx.isManualGst && (
+                              <span
+                                className="ml-1 inline-block px-1 py-0.2 rounded bg-amber-100 text-amber-900 border border-amber-300 font-sans font-bold text-[8.5px] uppercase"
+                                title={
+                                  `Manual Invoice GST Paid${
+                                    tx.autoGstAmount !== undefined
+                                      ? ` (Auto @ ${tx.gstPercent}%: ₹${Number(tx.autoGstAmount).toFixed(2)})`
+                                      : ''
+                                  }${tx.gstAdjustmentReason ? ` — ${tx.gstAdjustmentReason}` : ''}`
+                                }
+                              >
+                                Manual
+                              </span>
+                            )}
+                          </span>
                         </td>
                         <td className="py-2.5 px-4 text-right font-mono-code font-black text-slate-900">
                           ₹{(() => {

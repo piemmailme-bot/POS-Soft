@@ -167,8 +167,8 @@ export const BulkExcelImportModal: React.FC<BulkExcelImportModalProps> = ({
       ['BULK CATEGORY & PRODUCT IMPORT GUIDE (TEMPORARY TOOL)'],
       ['Rule 1', 'Enter "Product Category" in Column A and "Product Name" in Column B of Sheet 1 ("Category_And_Products").'],
       ['Rule 2', 'Any new category name will be added automatically to the society catalog.'],
-      ['Rule 3', 'For new products, Barcode is auto-assigned and Unit Type, Initial Stock, Min Alert Level, Batch/Details, Purchase Price, Selling Price WD GST, GST %, and Selling Price WT GST default to ZERO (0).'],
-      ['Rule 4', 'If a Product Name matches an existing product in the catalog, its Category updates to Sheet 1 and all other details (Unit, Stock, Alert, Details, Pricing & Cost) are adjusted to ZERO (0).'],
+      ['Rule 3', 'For new products, Barcode is auto-assigned and Unit Type, Initial Stock, Batch/Details, Purchase Price, Selling Price WD GST, GST %, and Selling Price WT GST default to ZERO (0).'],
+      ['Rule 4', 'If a Product Name matches an existing product in the catalog, its Category updates to Sheet 1 and all other details (Unit, Stock, Details, Pricing & Cost) are adjusted to ZERO (0).'],
       [''],
       ['EXISTING CATEGORIES IN CATALOG', 'EXISTING PRODUCT NAMES', 'CURRENT BARCODE', 'CURRENT UNIT', 'CURRENT STOCK', 'SELLING PRICE (₹)'],
     ];
@@ -388,7 +388,7 @@ export const BulkExcelImportModal: React.FC<BulkExcelImportModalProps> = ({
                 </h4>
                 <p className="text-xs text-emerald-800 mt-1">
                   Enter only <strong>Product Category</strong> and <strong>Product Name</strong> in Sheet 1.
-                  Unit Type, Initial Stock, Min Alert Level, Product Details, Purchase Price, Selling Prices, and GST Charge % will all be set to <strong>0</strong>.
+                  Unit Type, Initial Stock, Product Details, Purchase Price, Selling Prices, and GST Charge % will all be set to <strong>0</strong>.
                   Matched existing products will also be adjusted to <strong>0</strong>.
                 </p>
               </div>

@@ -110,6 +110,13 @@ const r2 = (n: number): number => Number((Number.isFinite(n) ? n : 0).toFixed(2)
 const fmt = (n: number): string =>
   n.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 
+// Balance Sheet ONLY: when a manual Total GST Paid amount is entered during purchase,
+// reflect it here while other modules (POS, GST Analysis, Purchase Summary) keep standard auto GST.
+const getBsPurchaseGst = (tx: PurchaseTransaction): number =>
+  tx.isManualGst && tx.manualGstPaid !== undefined && Number.isFinite(Number(tx.manualGstPaid))
+    ? Number(tx.manualGstPaid)
+    : Number(tx.totalGstAmount || 0);
+
 const extractDatePart = (dateStr?: string): string => {
   if (!dateStr) return '';
   return String(dateStr).trim().slice(0, 10);
@@ -789,11 +796,12 @@ export const BalanceSheetManager: React.FC<BalanceSheetManagerProps> = ({
       if (purchaseSettlementMode === 'CREDIT') {
         purchasesSrc.forEach((tx) => {
           if (tx.paymentStatus === 'CASH' || tx.paymentStatus === 'BANK_UPI') return;
-          const txGst = Number(tx.totalGstAmount || 0);
+          const txAutoGst = Number(tx.totalGstAmount || 0);
+          const txGst = getBsPurchaseGst(tx);
           const txBase =
             Number(tx.baseAmount || 0) > 0
               ? Number(tx.baseAmount || 0)
-              : Math.max(0, Number(tx.totalAmount || 0) - txGst);
+              : Math.max(0, Number(tx.totalAmount || 0) - txAutoGst);
           const txTot = r2(txBase + txGst);
           const rawComm = r2(Math.max(0, Number(tx.commissionAmount || 0)));
           const commMode = tx.commissionMode || 'DEDUCT_BILL';
@@ -1009,21 +1017,25 @@ export const BalanceSheetManager: React.FC<BalanceSheetManagerProps> = ({
     const cogsBase = r2(grossCogsBase - salesReturnCostBase);
 
     // 2. Period Purchases (Base Excl. GST + Symmetric Input CGST & Input SGST Credit)
+    // Uses manual Total GST Paid when entered during purchase (Balance Sheet only)
     const grossPurchaseBase = r2(
       periodPurchases.reduce((sum, tx) => {
-        const txGst = Number(tx.totalGstAmount || 0);
+        const txAutoGst = Number(tx.totalGstAmount || 0);
         const txBase =
           Number(tx.baseAmount || 0) > 0
             ? Number(tx.baseAmount || 0)
-            : Math.max(0, Number(tx.totalAmount || 0) - txGst);
+            : Math.max(0, Number(tx.totalAmount || 0) - txAutoGst);
         return sum + txBase;
       }, 0)
     );
+    const manualGstEntryCount = periodPurchases.filter(
+      (tx) => tx.isManualGst && tx.manualGstPaid !== undefined
+    ).length;
     const grossInputGst = r2(
-      periodPurchases.reduce((sum, tx) => sum + Number(tx.totalGstAmount || 0), 0)
+      periodPurchases.reduce((sum, tx) => sum + getBsPurchaseGst(tx), 0)
     );
     const grossInputHalfGst = r2(
-      periodPurchases.reduce((sum, tx) => sum + r2(Number(tx.totalGstAmount || 0) / 2), 0)
+      periodPurchases.reduce((sum, tx) => sum + r2(getBsPurchaseGst(tx) / 2), 0)
     );
     const grossInputCgst = grossInputHalfGst;
     const grossInputSgst = grossInputHalfGst;
@@ -1194,11 +1206,12 @@ export const BalanceSheetManager: React.FC<BalanceSheetManagerProps> = ({
     periodPurchases.forEach((tx) => {
       const rawComm = r2(Math.max(0, Number(tx.commissionAmount || 0)));
       if (rawComm <= 0) return;
-      const txGst = Number(tx.totalGstAmount || 0);
+      const txAutoGst = Number(tx.totalGstAmount || 0);
+      const txGst = getBsPurchaseGst(tx);
       const txBase =
         Number(tx.baseAmount || 0) > 0
           ? Number(tx.baseAmount || 0)
-          : Math.max(0, Number(tx.totalAmount || 0) - txGst);
+          : Math.max(0, Number(tx.totalAmount || 0) - txAutoGst);
       const txTot = r2(txBase + txGst);
       const mode = tx.commissionMode || 'DEDUCT_BILL';
       const effectiveComm = mode === 'DEDUCT_BILL' ? r2(Math.min(txTot, rawComm)) : rawComm;
@@ -1278,11 +1291,12 @@ export const BalanceSheetManager: React.FC<BalanceSheetManagerProps> = ({
       purchasePaidBank = r2(Math.max(0, purchaseTotalInclGst - purchaseCommissionDeducted));
     } else {
       periodPurchases.forEach((tx) => {
-        const txGst = Number(tx.totalGstAmount || 0);
+        const txAutoGst = Number(tx.totalGstAmount || 0);
+        const txGst = getBsPurchaseGst(tx);
         const txBase =
           Number(tx.baseAmount || 0) > 0
             ? Number(tx.baseAmount || 0)
-            : Math.max(0, Number(tx.totalAmount || 0) - txGst);
+            : Math.max(0, Number(tx.totalAmount || 0) - txAutoGst);
         const txTot = r2(txBase + txGst);
         const rawComm = r2(Math.max(0, Number(tx.commissionAmount || 0)));
         const commMode = tx.commissionMode || 'DEDUCT_BILL';
@@ -1565,6 +1579,8 @@ export const BalanceSheetManager: React.FC<BalanceSheetManagerProps> = ({
       purchaseReturnGst,
       purchaseReturnTotal,
       purchaseBase,
+      grossInputGst,
+      manualGstEntryCount,
       inputGst,
       inputCgst,
       inputSgst,
@@ -1808,7 +1824,13 @@ export const BalanceSheetManager: React.FC<BalanceSheetManagerProps> = ({
 
     if (purchaseSettlementMode !== 'CREDIT') {
       periodPurchases.forEach((tx) => {
-        const amt = r2(Number(tx.totalAmount || 0));
+        const txAutoGst = Number(tx.totalGstAmount || 0);
+        const txGst = getBsPurchaseGst(tx);
+        const txBase =
+          Number(tx.baseAmount || 0) > 0
+            ? Number(tx.baseAmount || 0)
+            : Math.max(0, Number(tx.totalAmount || 0) - txAutoGst);
+        const amt = r2(txBase + txGst);
         if (amt <= 0) return;
         entries.push({
           id: `pur-${tx.id}`,
@@ -1892,12 +1914,13 @@ export const BalanceSheetManager: React.FC<BalanceSheetManagerProps> = ({
       const d = extractDatePart(tx.purchaseDate);
       if (!d) return;
       const row = getOrCreate(d);
-      const txGst = Number(tx.totalGstAmount || 0);
+      const txAutoGst = Number(tx.totalGstAmount || 0);
+      const txGst = getBsPurchaseGst(tx);
       const txHalfGst = r2(txGst / 2);
       const txBase =
         Number(tx.baseAmount || 0) > 0
           ? Number(tx.baseAmount || 0)
-          : Math.max(0, Number(tx.totalAmount || 0) - txGst);
+          : Math.max(0, Number(tx.totalAmount || 0) - txAutoGst);
       row.purchasesBase = r2(row.purchasesBase + txBase);
       row.purchasesCgst = r2(row.purchasesCgst + txHalfGst);
       row.purchasesSgst = r2(row.purchasesSgst + txHalfGst);
@@ -2364,8 +2387,8 @@ export const BalanceSheetManager: React.FC<BalanceSheetManagerProps> = ({
         </div>
       </div>
 
-      {/* Top 4 Final Accounts KPI Cards */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 print:hidden">
+      {/* Top 5 Final Accounts KPI Cards (includes Total GST Paid) */}
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-4 print:hidden">
         <div className="bg-white rounded-2xl border border-slate-200 p-5">
           <div className="text-xs font-semibold text-slate-500">
             Gross {accounts.grossProfit >= 0 ? 'Profit' : 'Loss'} (Trading A/c)
@@ -2408,6 +2431,24 @@ export const BalanceSheetManager: React.FC<BalanceSheetManagerProps> = ({
           </div>
           <div className="text-xs text-slate-500 mt-1 font-mono-code tabular-nums">
             Cash: ₹{accounts.cashInHand.toFixed(2)} · Bank/UPI: ₹{accounts.bankUpiBalance.toFixed(2)}
+          </div>
+        </div>
+
+        <div className="bg-amber-50/70 rounded-2xl border border-amber-200 p-5">
+          <div className="text-xs font-semibold text-amber-900">
+            Total GST Paid (Purchases · ITC)
+          </div>
+          <div className="text-2xl font-extrabold text-amber-950 font-mono-code tabular-nums mt-1">
+            ₹{fmt(accounts.inputGst)}
+          </div>
+          <div className="text-xs text-amber-800 mt-1 font-mono-code tabular-nums">
+            CGST ₹{accounts.inputCgst.toFixed(2)} · SGST ₹{accounts.inputSgst.toFixed(2)}
+            {accounts.manualGstEntryCount > 0
+              ? ` · ${accounts.manualGstEntryCount} manual`
+              : ''}
+            {accounts.govtTaxPaidTotal > 0
+              ? ` · Govt PMT-06 ₹${accounts.govtTaxPaidTotal.toFixed(2)}`
+              : ''}
           </div>
         </div>
 
@@ -2516,7 +2557,7 @@ export const BalanceSheetManager: React.FC<BalanceSheetManagerProps> = ({
                     <div>
                       <div className="font-semibold text-slate-900">To Stock Purchases (Without GST)</div>
                       <div className="text-xs text-slate-500 font-mono-code">
-                        {periodPurchases.length} purchase {periodPurchases.length === 1 ? 'entry' : 'entries'} · Input CGST ₹{accounts.inputCgst.toFixed(2)} + Input SGST ₹{accounts.inputSgst.toFixed(2)} (Total ITC ₹{accounts.inputGst.toFixed(2)})
+                        {periodPurchases.length} purchase {periodPurchases.length === 1 ? 'entry' : 'entries'} · Total GST Paid ₹{accounts.inputGst.toFixed(2)} (CGST ₹{accounts.inputCgst.toFixed(2)} + SGST ₹{accounts.inputSgst.toFixed(2)})
                       </div>
                     </div>
                     <div className="font-mono-code tabular-nums font-bold text-slate-900 shrink-0">

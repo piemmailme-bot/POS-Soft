@@ -2014,6 +2014,10 @@ export default function App() {
     purchaseDate?: string;
     purchasePrice?: number;
     gstPercent?: number;
+    baseAmountOverride?: number;
+    isManualGst?: boolean;
+    manualGstAmount?: number;
+    gstAdjustmentReason?: string;
     batchNo?: string;
     supplierNote?: string;
     supplierId?: string;
@@ -2045,10 +2049,28 @@ export default function App() {
       params.gstPercent !== undefined ? params.gstPercent : params.product.gstPercent ?? 0
     );
     const addedQty = Number(params.addedQuantity || 0);
-    const baseAmount = Number((addedQty * unitPriceWD).toFixed(2));
-    const totalGstAmount = Number(((baseAmount * gstPct) / 100).toFixed(2));
+    const baseAmount =
+      params.baseAmountOverride !== undefined &&
+      Number.isFinite(Number(params.baseAmountOverride)) &&
+      Number(params.baseAmountOverride) >= 0
+        ? Number(Number(params.baseAmountOverride).toFixed(2))
+        : Number((addedQty * unitPriceWD).toFixed(2));
+    const autoGstAmount = Number(((baseAmount * gstPct) / 100).toFixed(2));
+    const hasValidManualGst =
+      Boolean(params.isManualGst) &&
+      params.manualGstAmount !== undefined &&
+      Number.isFinite(Number(params.manualGstAmount)) &&
+      Number(params.manualGstAmount) >= 0;
+    // Standard Indian GST & Double-Entry Accounting Policy:
+    // One supplier invoice must carry ONE consistent Input GST across Purchase Log,
+    // GST Analysis (ITC), Supplier Ledger, Cash/Bank Book & Balance Sheet (POS & Inventory Cost stay unaffected).
+    const manualGstPaid = hasValidManualGst
+      ? Number(Number(params.manualGstAmount).toFixed(2))
+      : undefined;
+    const totalGstAmount = manualGstPaid !== undefined ? manualGstPaid : autoGstAmount;
     const totalAmount = Number((baseAmount + totalGstAmount).toFixed(2));
-    const halfGst = Number((totalGstAmount / 2).toFixed(2));
+    const cgstAmount = Number((totalGstAmount / 2).toFixed(2));
+    const sgstAmount = Number((totalGstAmount - cgstAmount).toFixed(2));
     const commissionAmount = Number(Math.max(0, Number(params.commissionAmount || 0)).toFixed(2));
     const commissionMode = params.commissionMode || 'DEDUCT_BILL';
     const commissionType = commissionAmount > 0 ? params.commissionType || 'FIXED' : 'NONE';
@@ -2059,6 +2081,9 @@ export default function App() {
         : totalAmount;
     const dateStamp = resolvedDateOnly.replace(/-/g, '');
     const seq = String(purchaseTransactions.length + 1).padStart(4, '0');
+    const resolvedManualReason = hasValidManualGst
+      ? (params.gstAdjustmentReason || '').trim() || 'Supplier invoice GST match'
+      : undefined;
 
     const tx: PurchaseTransaction = {
       id: `pur-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
@@ -2077,10 +2102,14 @@ export default function App() {
       purchasePrice: Number(unitPriceWD.toFixed(2)),
       gstPercent: Number(gstPct.toFixed(2)),
       baseAmount,
-      cgstAmount: halfGst,
-      sgstAmount: halfGst,
+      cgstAmount,
+      sgstAmount,
       totalGstAmount,
       totalAmount,
+      isManualGst: hasValidManualGst,
+      manualGstPaid,
+      autoGstAmount: hasValidManualGst ? autoGstAmount : undefined,
+      gstAdjustmentReason: resolvedManualReason,
       commissionType,
       commissionPercent,
       commissionAmount,
@@ -2133,6 +2162,10 @@ export default function App() {
       commissionMode?: PurchaseTransaction['commissionMode'];
       commissionNote?: string;
       netPayableAmount?: number;
+      baseAmountOverride?: number;
+      isManualGst?: boolean;
+      manualGstAmount?: number;
+      gstAdjustmentReason?: string;
     }
   ) => {
     if (!isAdmin) return; // Edit option available strictly in Admin login
@@ -2141,56 +2174,30 @@ export default function App() {
       return;
     }
     const previousProduct = products.find((p) => p.id === updated.id);
-    const previousStock = previousProduct ? Math.max(0, Number(previousProduct.stock || 0)) : 0;
-    const newStock = Math.max(0, Number(updated.stock || 0));
-    const addedQuantity = Number(Math.max(0, newStock - previousStock).toFixed(3));
+    // Available Stock is strictly locked during Edit — always preserve current stock
+    const lockedStock = previousProduct
+      ? Math.max(0, Number(previousProduct.stock || 0))
+      : Math.max(0, Number(updated.stock || 0));
+    const safeUpdated: Product = {
+      ...updated,
+      stock: lockedStock,
+    };
 
-    setProducts((prev) => prev.map((p) => (p.id === updated.id ? updated : p)));
+    setProducts((prev) => prev.map((p) => (p.id === safeUpdated.id ? safeUpdated : p)));
     try {
-      const res = await authFetch(`/api/products/${updated.id}`, {
+      const res = await authFetch(`/api/products/${safeUpdated.id}`, {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(updated),
+        body: JSON.stringify(safeUpdated),
       });
       if (res.status === 503) {
         checkCloudStorageStatus(false);
         return;
       }
-      const dateSuffix = purchaseMeta?.purchaseDate ? `, Date: ${purchaseMeta.purchaseDate}` : '';
       addAuditLog(
         'PRODUCT_UPDATED',
-        `Admin updated product "${updated.name}" (Stock: ${updated.stock} ${updated.unit}, Selling: ₹${updated.sellingPrice.toFixed(2)}${dateSuffix})`
+        `Admin updated product "${safeUpdated.name}" (Stock locked: ${safeUpdated.stock} ${safeUpdated.unit}, Selling: ₹${safeUpdated.sellingPrice.toFixed(2)})`
       );
-
-      if (addedQuantity > 0) {
-        const matchedSupplier = purchaseMeta?.supplierId
-          ? partyAccounts.find((p) => p.id === purchaseMeta.supplierId)
-          : undefined;
-        await recordPurchaseTransaction({
-          entryType: 'FILL_EXISTING',
-          product: updated,
-          previousStock,
-          addedQuantity,
-          newStock,
-          purchaseDate: purchaseMeta?.purchaseDate,
-          purchasePrice: updated.costPrice,
-          gstPercent: updated.gstPercent ?? 0,
-          batchNo: updated.batchNo,
-          supplierId: purchaseMeta?.supplierId,
-          supplierName: purchaseMeta?.supplierName || matchedSupplier?.name,
-          supplierInvoiceNo: purchaseMeta?.supplierInvoiceNo,
-          paymentStatus: purchaseMeta?.paymentStatus || 'BANK_UPI',
-          supplierNote:
-            purchaseMeta?.supplierNote ||
-            `Stock updated (+${addedQuantity} ${updated.unit}) via Edit Product`,
-          commissionType: purchaseMeta?.commissionType,
-          commissionPercent: purchaseMeta?.commissionPercent,
-          commissionAmount: purchaseMeta?.commissionAmount,
-          commissionMode: purchaseMeta?.commissionMode,
-          commissionNote: purchaseMeta?.commissionNote,
-          netPayableAmount: purchaseMeta?.netPayableAmount,
-        });
-      }
     } catch (error) {
       console.error('Failed to sync product update to server:', error);
     }
@@ -2211,6 +2218,10 @@ export default function App() {
       commissionMode?: PurchaseTransaction['commissionMode'];
       commissionNote?: string;
       netPayableAmount?: number;
+      baseAmountOverride?: number;
+      isManualGst?: boolean;
+      manualGstAmount?: number;
+      gstAdjustmentReason?: string;
     }
   ) => {
     if (!ensureCloudStorageActive()) return;
@@ -2256,6 +2267,10 @@ export default function App() {
       purchaseDate: purchaseMeta?.purchaseDate,
       purchasePrice: finalSavedProduct.costPrice,
       gstPercent: finalSavedProduct.gstPercent ?? 0,
+      baseAmountOverride: purchaseMeta?.baseAmountOverride,
+      isManualGst: purchaseMeta?.isManualGst,
+      manualGstAmount: purchaseMeta?.manualGstAmount,
+      gstAdjustmentReason: purchaseMeta?.gstAdjustmentReason,
       batchNo: finalSavedProduct.batchNo,
       supplierId: purchaseMeta?.supplierId,
       supplierName: purchaseMeta?.supplierName || matchedSupplier?.name,
@@ -2287,7 +2302,7 @@ export default function App() {
     const nextGstPercent =
       options?.gstPercent !== undefined ? Number(options.gstPercent) : product.gstPercent ?? 0;
     const nextBatch = options?.batchNo || product.batchNo;
-    const nextExpiry = options?.expiryDate ?? product.expiryDate;
+    const nextExpiry = options?.expiryDate !== undefined ? options.expiryDate : product.expiryDate;
     const nextUnit = options?.unit && options.unit !== '0' ? options.unit : product.unit;
     const nextMinStockLevel =
       options?.minStockLevel !== undefined ? Number(options.minStockLevel) : product.minStockLevel;
@@ -2375,6 +2390,10 @@ export default function App() {
       purchaseDate: options?.purchaseDate,
       purchasePrice: updatedProduct.costPrice,
       gstPercent: updatedProduct.gstPercent,
+      baseAmountOverride: options?.baseAmountOverride,
+      isManualGst: options?.isManualGst,
+      manualGstAmount: options?.manualGstAmount,
+      gstAdjustmentReason: options?.gstAdjustmentReason,
       batchNo: nextBatch,
       supplierNote:
         options?.supplierNote || `Added +${addedQuantity} ${nextUnit} to existing stock`,
