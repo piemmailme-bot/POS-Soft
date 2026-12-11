@@ -126,17 +126,24 @@ export const DirectLooseScaleModal: React.FC<DirectLooseScaleModalProps> = ({
 
   const filteredProducts = useMemo(() => {
     const q = searchQuery.toLowerCase().trim();
-    return inStockProducts.filter((p) => {
-      if (selectedCategory !== 'All' && (p.category || '').trim() !== selectedCategory) {
-        return false;
-      }
-      if (!q) return true;
-      return (
-        p.name.toLowerCase().includes(q) ||
-        (p.category || '').toLowerCase().includes(q) ||
-        String(p.barcode || '').toLowerCase().includes(q)
-      );
-    });
+    return inStockProducts
+      .filter((p) => {
+        if (selectedCategory !== 'All' && (p.category || '').trim() !== selectedCategory) {
+          return false;
+        }
+        if (!q) return true;
+        return (
+          p.name.toLowerCase().includes(q) ||
+          (p.category || '').toLowerCase().includes(q) ||
+          String(p.barcode || '').toLowerCase().includes(q)
+        );
+      })
+      .sort((a, b) => {
+        const stockA = Number(a.stock || 0);
+        const stockB = Number(b.stock || 0);
+        if (stockB !== stockA) return stockB - stockA;
+        return (a.name || '').localeCompare(b.name || '');
+      });
   }, [inStockProducts, selectedCategory, searchQuery]);
 
   const selectedProduct =

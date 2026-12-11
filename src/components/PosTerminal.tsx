@@ -252,28 +252,67 @@ export const PosTerminal: React.FC<PosTerminalProps> = ({
     setSelectedLooseProduct(null);
   };
 
-  // Filter products
-  const filteredProducts = products.filter((item) => {
-    const matchesCategory =
-      selectedCategory === 'All Items' || item.category === selectedCategory;
-    const q = (searchQuery || '').toLowerCase();
-    const matchesSearch =
-      (item.name || '').toLowerCase().includes(q) ||
-      (item.barcode || '').includes(q) ||
-      (item.hsnCode || '').toLowerCase().includes(q) ||
-      item.id?.toString() === q ||
-      (item.category || '').toLowerCase().includes(q);
-
-    const isLooseItem = ['KG', 'LTR', 'GM', 'ML'].includes(item.unit);
-    let matchesSaleType = true;
-    if (saleTypeFilter === 'BARCODE') {
-      matchesSaleType = !isLooseItem || Boolean(item.barcode);
-    } else if (saleTypeFilter === 'DIRECT_LOOSE') {
-      matchesSaleType = isLooseItem;
+  // Build category tabs always starting with "All" followed by active categories
+  const categoryTabs = (() => {
+    const counts = new Map<string, number>();
+    for (const p of products) {
+      const c = (p.category || '').trim();
+      if (c) counts.set(c, (counts.get(c) || 0) + 1);
     }
+    const orderedNames: string[] = [];
+    const seen = new Set<string>();
+    for (const raw of categories || CATEGORIES) {
+      const clean = (raw || '').trim();
+      if (!clean || clean === 'All Items' || clean === 'All' || seen.has(clean)) continue;
+      seen.add(clean);
+      orderedNames.push(clean);
+    }
+    for (const cat of counts.keys()) {
+      if (!seen.has(cat)) {
+        seen.add(cat);
+        orderedNames.push(cat);
+      }
+    }
+    return [
+      { value: 'All Items', label: 'All', count: products.length },
+      ...orderedNames.map((cat) => ({ value: cat, label: cat, count: counts.get(cat) || 0 })),
+    ];
+  })();
 
-    return matchesCategory && matchesSearch && matchesSaleType;
-  });
+  // Filter products and sort: available stock first (highest → lowest), then 0 stock at bottom
+  const filteredProducts = products
+    .filter((item) => {
+      const matchesCategory =
+        selectedCategory === 'All Items' ||
+        selectedCategory === 'All' ||
+        item.category === selectedCategory;
+      const q = (searchQuery || '').toLowerCase();
+      const matchesSearch =
+        (item.name || '').toLowerCase().includes(q) ||
+        (item.barcode || '').includes(q) ||
+        (item.hsnCode || '').toLowerCase().includes(q) ||
+        item.id?.toString() === q ||
+        (item.category || '').toLowerCase().includes(q);
+
+      const isLooseItem = ['KG', 'LTR', 'GM', 'ML'].includes(item.unit);
+      let matchesSaleType = true;
+      if (saleTypeFilter === 'BARCODE') {
+        matchesSaleType = !isLooseItem || Boolean(item.barcode);
+      } else if (saleTypeFilter === 'DIRECT_LOOSE') {
+        matchesSaleType = isLooseItem;
+      }
+
+      return matchesCategory && matchesSearch && matchesSaleType;
+    })
+    .sort((a, b) => {
+      const stockA = Number(a.stock || 0);
+      const stockB = Number(b.stock || 0);
+      const hasStockA = stockA > 0 ? 1 : 0;
+      const hasStockB = stockB > 0 ? 1 : 0;
+      if (hasStockB !== hasStockA) return hasStockB - hasStockA;
+      if (stockB !== stockA) return stockB - stockA;
+      return (a.name || '').localeCompare(b.name || '');
+    });
 
   // Correct Excl.-GST Base + Optional Discount (Anyone) + GST + Round-off (Synced with App.tsx)
   const rawExGstSubtotal = cart.reduce((sum, item) => sum + item.lineTotal, 0);
@@ -409,20 +448,32 @@ export const PosTerminal: React.FC<PosTerminalProps> = ({
 
             <div className="flex flex-wrap items-center justify-between gap-2 pt-1.5 border-t border-slate-100">
               <div className="flex items-center gap-1.5 overflow-x-auto scrollbar-none min-w-0 flex-1">
-                {(categories || CATEGORIES).map((cat) => (
-                  <button
-                    key={cat}
-                    type="button"
-                    onClick={() => setSelectedCategory(cat)}
-                    className={`px-2.5 py-1 text-[11px] font-semibold rounded-md transition-all whitespace-nowrap shrink-0 cursor-pointer ${
-                      selectedCategory === cat
-                        ? 'bg-emerald-600 text-white shadow-xs'
-                        : 'bg-slate-100 text-slate-600 hover:bg-slate-200 hover:text-slate-900'
-                    }`}
-                  >
-                    {cat}
-                  </button>
-                ))}
+                {categoryTabs.map((tab) => {
+                  const isActive =
+                    selectedCategory === tab.value ||
+                    (tab.value === 'All Items' && selectedCategory === 'All');
+                  return (
+                    <button
+                      key={tab.value}
+                      type="button"
+                      onClick={() => setSelectedCategory(tab.value)}
+                      className={`px-2.5 py-1 text-[11px] font-semibold rounded-md transition-all whitespace-nowrap shrink-0 inline-flex items-center gap-1.5 cursor-pointer ${
+                        isActive
+                          ? 'bg-emerald-600 text-white shadow-xs'
+                          : 'bg-slate-100 text-slate-600 hover:bg-slate-200 hover:text-slate-900'
+                      }`}
+                    >
+                      <span>{tab.label}</span>
+                      <span
+                        className={`text-[10px] font-mono-code tabular-nums ${
+                          isActive ? 'text-emerald-100' : 'text-slate-400'
+                        }`}
+                      >
+                        {tab.count}
+                      </span>
+                    </button>
+                  );
+                })}
               </div>
 
               <div className="bg-slate-100 p-0.5 rounded-lg border border-slate-200 flex items-center text-[11px] shrink-0">

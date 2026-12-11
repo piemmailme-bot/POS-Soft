@@ -209,7 +209,7 @@ export const QrScannerModal: React.FC<QrScannerModalProps> = ({
       ? products
       : products.filter((p) => (p.category || '').trim() === selectedCategory);
 
-  const filteredProducts = !trimmedQuery
+  const rawFilteredProducts = !trimmedQuery
     ? categoryFilteredProducts
     : categoryFilteredProducts.filter((p) => {
         const barcodeLower = (p.barcode || '').toLowerCase();
@@ -225,6 +225,17 @@ export const QrScannerModal: React.FC<QrScannerModalProps> = ({
           matchingLooseProductIds.has(p.id)
         );
       });
+
+  // Sort: available stock first (highest → lowest), followed by 0 / out-of-stock items at the bottom
+  const filteredProducts = [...rawFilteredProducts].sort((a, b) => {
+    const stockA = Number(a.stock || 0);
+    const stockB = Number(b.stock || 0);
+    const hasStockA = stockA > 0 ? 1 : 0;
+    const hasStockB = stockB > 0 ? 1 : 0;
+    if (hasStockB !== hasStockA) return hasStockB - hasStockA;
+    if (stockB !== stockA) return stockB - stockA;
+    return (a.name || '').localeCompare(b.name || '');
+  });
 
   // Calculate bill totals matching Active Sales Bill (Excl.-GST Base + Discount + Output GST + Round Off)
   const rawExGstSubtotal = currentCart.reduce(
@@ -471,6 +482,9 @@ export const QrScannerModal: React.FC<QrScannerModalProps> = ({
                     const isRecentlyAdded = recentlyScannedId === item.id;
                     const inCartItem = currentCart.find((c) => c.product.id === item.id);
                     const hasBatch = item.batchNo && item.batchNo !== '0';
+                    const isOutOfStock = Number(item.stock || 0) <= 0;
+                    const isLowStock =
+                      !isOutOfStock && item.minStockLevel > 0 && Number(item.stock) <= Number(item.minStockLevel);
 
                     return (
                       <button
@@ -482,6 +496,8 @@ export const QrScannerModal: React.FC<QrScannerModalProps> = ({
                             ? 'border-emerald-500 bg-emerald-100/70 ring-2 ring-emerald-500'
                             : inCartItem
                             ? 'border-emerald-300 bg-emerald-50/50 hover:bg-emerald-100/60'
+                            : isOutOfStock
+                            ? 'border-slate-200/80 bg-slate-50/70 opacity-75 hover:opacity-100 hover:border-slate-300'
                             : 'border-slate-200 bg-white hover:border-emerald-500 hover:bg-slate-50'
                         }`}
                       >
@@ -514,10 +530,12 @@ export const QrScannerModal: React.FC<QrScannerModalProps> = ({
                               ₹{(item.sellingPriceWithGst && item.sellingPriceWithGst > 0 ? item.sellingPriceWithGst : item.sellingPrice).toFixed(2)}/{item.unit}
                             </span>
                             <span
-                              className={`text-[9px] px-1 rounded font-semibold ${
-                                item.stock > item.minStockLevel
-                                  ? 'bg-slate-100 text-slate-600'
-                                  : 'bg-amber-100 text-amber-800'
+                              className={`text-[9px] px-1.5 py-0.5 rounded font-semibold ${
+                                isOutOfStock
+                                  ? 'bg-rose-50 text-rose-600 border border-rose-200'
+                                  : isLowStock
+                                  ? 'bg-amber-100 text-amber-800'
+                                  : 'bg-emerald-100 text-emerald-800'
                               }`}
                             >
                               {item.stock} left

@@ -153,6 +153,8 @@ export const BarcodePrintModal: React.FC<BarcodePrintModalProps> = ({
         setCopiesPerProduct(copies);
       }
       setSkippedLabels(new Set());
+      setSearchQuery('');
+      setSelectedCategory('All');
     }
   }, [isOpen, initialSelectedProduct, inStockProducts]);
 
@@ -182,28 +184,47 @@ export const BarcodePrintModal: React.FC<BarcodePrintModalProps> = ({
     };
   }, [isOpen, inStockProducts, qrCodeDataUrls]);
 
-  // Categories list
-  const categories = useMemo(() => {
-    const set = new Set<string>();
-    inStockProducts.forEach((p) => set.add(p.category));
-    return ['All', ...Array.from(set)];
+  // Categories list with item counts
+  const categoryTabs = useMemo(() => {
+    const counts = new Map<string, number>();
+    inStockProducts.forEach((p) => {
+      const c = (p.category || '').trim() || 'Uncategorized';
+      counts.set(c, (counts.get(c) || 0) + 1);
+    });
+    const list = Array.from(counts.entries()).map(([name, count]) => ({ name, count }));
+    return [{ name: 'All', count: inStockProducts.length }, ...list];
   }, [inStockProducts]);
 
-  // Filtered products list for product selector
+  const hasActiveFilter = Boolean(searchQuery.trim() || selectedCategory !== 'All');
+
+  // Filtered products list (matches Product Name, Barcode, Batch, or Category — sorted highest stock first)
   const filteredProducts = useMemo(() => {
-    return inStockProducts.filter((p) => {
-      const matchesCat = selectedCategory === 'All' || p.category === selectedCategory;
-      const q = (searchQuery || '').toLowerCase().trim();
-      const matchesSearch =
-        !q ||
-        (p.name || '').toLowerCase().includes(q) ||
-        (p.barcode || '').includes(q) ||
-        (p.category || '').toLowerCase().includes(q);
-      return matchesCat && matchesSearch;
-    });
+    const rawQ = (searchQuery || '').trim();
+    const q = rawQ.toLowerCase();
+    const cleanBarcodeQ = rawQ.replace(/^#+/, '').trim().toLowerCase();
+
+    return inStockProducts
+      .filter((p) => {
+        const prodCat = (p.category || '').trim() || 'Uncategorized';
+        const matchesCat = selectedCategory === 'All' || prodCat === selectedCategory;
+        if (!matchesCat) return false;
+        if (!q) return true;
+        return (
+          (p.name || '').toLowerCase().includes(q) ||
+          (p.barcode || '').toLowerCase().includes(cleanBarcodeQ || q) ||
+          (p.batchNo || '').toLowerCase().includes(q) ||
+          prodCat.toLowerCase().includes(q) ||
+          String(p.id) === cleanBarcodeQ
+        );
+      })
+      .sort((a, b) => {
+        const stockDiff = Number(b.stock || 0) - Number(a.stock || 0);
+        if (stockDiff !== 0) return stockDiff;
+        return (a.name || '').localeCompare(b.name || '');
+      });
   }, [inStockProducts, selectedCategory, searchQuery]);
 
-  // Compute all label items to render
+  // Compute label items to render & print — strictly follows active Search & Category filter
   interface RenderLabelItem {
     key: string;
     product: Product;
@@ -211,13 +232,15 @@ export const BarcodePrintModal: React.FC<BarcodePrintModalProps> = ({
     isSkipped: boolean;
   }
 
-  const { allLabelItems, totalPrintableCount, totalSkippedCount } = useMemo(() => {
+  const { allLabelItems, totalPrintableCount, totalSkippedCount, selectedFilteredCount } = useMemo(() => {
     const items: RenderLabelItem[] = [];
     let printable = 0;
     let skipped = 0;
+    let selectedInView = 0;
 
-    inStockProducts.forEach((prod) => {
+    filteredProducts.forEach((prod) => {
       const isProductSelected = selectedProductIds.has(prod.id);
+      if (isProductSelected) selectedInView++;
       const copies = copiesPerProduct[prod.id] ?? 1;
 
       for (let i = 0; i < copies; i++) {
@@ -230,9 +253,6 @@ export const BarcodePrintModal: React.FC<BarcodePrintModalProps> = ({
           printable++;
         }
 
-        // Only include in sheet layout if it's either:
-        // - active and not skipped, OR
-        // - user chose to preserve blank spacers on sheet (so position is maintained)
         items.push({
           key: itemKey,
           product: prod,
@@ -246,8 +266,9 @@ export const BarcodePrintModal: React.FC<BarcodePrintModalProps> = ({
       allLabelItems: items,
       totalPrintableCount: printable,
       totalSkippedCount: skipped,
+      selectedFilteredCount: selectedInView,
     };
-  }, [inStockProducts, selectedProductIds, copiesPerProduct, skippedLabels]);
+  }, [filteredProducts, selectedProductIds, copiesPerProduct, skippedLabels]);
 
   // Toggle selection for a product
   const toggleProduct = (productId: number) => {
@@ -275,24 +296,47 @@ export const BarcodePrintModal: React.FC<BarcodePrintModalProps> = ({
     });
   };
 
-  // Batch actions
+  // Batch actions — scoped to currently filtered products when a search/category filter is active
   const handleIncludeAll = () => {
-    setSelectedProductIds(new Set(inStockProducts.map((p) => p.id)));
-    setSkippedLabels(new Set());
+    const targetList = filteredProducts;
+    setSelectedProductIds((prev) => {
+      const next = new Set(prev);
+      targetList.forEach((p) => next.add(p.id));
+      return next;
+    });
+    setSkippedLabels((prev) => {
+      const next = new Set(prev);
+      const targetIds = new Set(targetList.map((p) => `${p.id}-`));
+      prev.forEach((key) => {
+        for (const prefix of targetIds) {
+          if (key.startsWith(prefix)) {
+            next.delete(key);
+            break;
+          }
+        }
+      });
+      return next;
+    });
   };
 
   const handleSkipAll = () => {
-    setSelectedProductIds(new Set());
-    setSkippedLabels(new Set());
+    const targetIds = new Set(filteredProducts.map((p) => p.id));
+    setSelectedProductIds((prev) => {
+      const next = new Set(prev);
+      targetIds.forEach((id) => next.delete(id));
+      return next;
+    });
   };
 
   const handleSetAllCopies = (count: number) => {
     const safeCount = Math.max(1, count);
-    const updated: Record<number, number> = {};
-    inStockProducts.forEach((p) => {
-      updated[p.id] = safeCount;
+    setCopiesPerProduct((prev) => {
+      const updated = { ...prev };
+      filteredProducts.forEach((p) => {
+        updated[p.id] = safeCount;
+      });
+      return updated;
     });
-    setCopiesPerProduct(updated);
   };
 
   const handlePrint = () => {
@@ -426,7 +470,7 @@ export const BarcodePrintModal: React.FC<BarcodePrintModalProps> = ({
               }`}
             >
               <SlidersHorizontal className="w-3.5 h-3.5" />
-              <span>Product Selection List ({selectedProductIds.size}/{inStockProducts.length})</span>
+              <span>Product Selection List ({selectedFilteredCount}/{filteredProducts.length})</span>
             </button>
           </div>
 
@@ -493,9 +537,85 @@ export const BarcodePrintModal: React.FC<BarcodePrintModalProps> = ({
 
       {/* Main Workspace Area */}
       <div className="flex-1 overflow-y-auto bg-slate-900/40 p-3 sm:p-5 flex flex-col items-center">
-        {/* Visual Settings Drawer / Options Pill */}
-        <div className="print:hidden w-full max-w-[1440px] mb-4 bg-white/95 rounded-2xl p-4 shadow-sm border border-slate-200 text-xs">
-          <div className="flex flex-wrap items-center justify-between gap-4">
+        {/* Search, Category Filter & Visual Settings Drawer */}
+        <div className="print:hidden w-full max-w-[1440px] mb-3 bg-white/95 rounded-2xl p-3.5 shadow-sm border border-slate-200 text-xs space-y-3">
+          {/* Row 1: Search by Product Name / Barcode + Category Filter Tabs */}
+          <div className="flex flex-col lg:flex-row lg:items-center gap-2.5 pb-3 border-b border-slate-200">
+            <div className="relative w-full lg:w-80 shrink-0">
+              <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+              <input
+                type="text"
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+                placeholder="Search by Product Name or Barcode..."
+                className="w-full pl-9 pr-8 py-2 text-xs bg-slate-50 border border-slate-300 rounded-xl focus:bg-white focus:outline-none focus:ring-2 focus:ring-emerald-500 font-medium text-slate-800 placeholder:text-slate-400"
+              />
+              {searchQuery && (
+                <button
+                  type="button"
+                  onClick={() => setSearchQuery('')}
+                  className="absolute right-2.5 top-1/2 -translate-y-1/2 p-0.5 rounded-full text-slate-400 hover:text-slate-700 hover:bg-slate-200 cursor-pointer"
+                  title="Clear search"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              )}
+            </div>
+
+            <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5 flex-1 min-w-0">
+              <span className="text-[11px] font-bold text-slate-500 flex items-center gap-1 shrink-0 mr-0.5">
+                <Filter className="w-3.5 h-3.5 text-emerald-600" />
+                <span>Category:</span>
+              </span>
+              {categoryTabs.map((tab) => {
+                const isActive = selectedCategory === tab.name;
+                return (
+                  <button
+                    key={tab.name}
+                    type="button"
+                    onClick={() => setSelectedCategory(tab.name)}
+                    className={`px-2.5 py-1.5 rounded-lg text-[11px] font-semibold border transition-all whitespace-nowrap shrink-0 inline-flex items-center gap-1.5 cursor-pointer ${
+                      isActive
+                        ? 'bg-emerald-600 text-white border-emerald-600 shadow-xs'
+                        : 'bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100 hover:border-slate-300'
+                    }`}
+                  >
+                    <span>{tab.name}</span>
+                    <span
+                      className={`text-[10px] font-mono-code tabular-nums ${
+                        isActive ? 'text-emerald-100' : 'text-slate-400'
+                      }`}
+                    >
+                      {tab.count}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+
+            <div className="flex items-center gap-2 shrink-0 justify-between lg:justify-end">
+              <span className="text-[11px] font-semibold text-slate-600 bg-slate-100 px-2.5 py-1 rounded-lg font-mono-code whitespace-nowrap">
+                Showing {filteredProducts.length} of {inStockProducts.length}
+              </span>
+              {hasActiveFilter && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSearchQuery('');
+                    setSelectedCategory('All');
+                  }}
+                  className="px-2.5 py-1 rounded-lg bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 font-bold text-[11px] flex items-center gap-1 whitespace-nowrap cursor-pointer"
+                  title="Clear search and category filter"
+                >
+                  <RotateCcw className="w-3 h-3" />
+                  <span>Reset</span>
+                </button>
+              )}
+            </div>
+          </div>
+
+          {/* Row 2: Sticker Elements & Sheet Reuse Controls */}
+          <div className="flex flex-wrap items-center justify-between gap-3">
             {/* Customization checkboxes */}
             <div className="flex items-center gap-3 sm:gap-5 flex-wrap">
               <span className="font-bold text-slate-800 flex items-center gap-1.5">
@@ -828,7 +948,7 @@ export const BarcodePrintModal: React.FC<BarcodePrintModalProps> = ({
                 })}
               </div>
 
-              {/* Empty state if no in-stock products or everything is skipped */}
+              {/* Empty state if no in-stock products, no filter match, or everything is skipped */}
               {totalPrintableCount === 0 && (
                 <div className="py-16 text-center space-y-3">
                   <div className="w-14 h-14 rounded-2xl bg-amber-50 border border-amber-200 text-amber-600 flex items-center justify-center mx-auto">
@@ -837,22 +957,39 @@ export const BarcodePrintModal: React.FC<BarcodePrintModalProps> = ({
                   <h4 className="font-bold text-slate-800 text-base">
                     {inStockProducts.length === 0
                       ? 'No In-Stock Product Barcodes Available'
-                      : 'All Product Barcodes are Currently Skipped'}
+                      : filteredProducts.length === 0
+                      ? 'No Matching Products Found'
+                      : 'All Matching Product Barcodes are Skipped'}
                   </h4>
                   <p className="text-xs text-slate-500 max-w-sm mx-auto">
                     {inStockProducts.length === 0
                       ? 'Products with zero quantity (0 stock) are hidden from barcode printing. Restock products in Inventory to print their labels.'
-                      : 'You have skipped all items or unchecked the product catalog. Click below to restore all in-stock products or pick specific items from the selection tab.'}
+                      : filteredProducts.length === 0
+                      ? `No in-stock product matched your current search${selectedCategory !== 'All' ? ` in "${selectedCategory}"` : ''}. Clear or adjust the filter above to print labels.`
+                      : 'You have skipped all matching items. Click below to restore them for printing.'}
                   </p>
-                  {inStockProducts.length > 0 && (
+                  {inStockProducts.length > 0 && filteredProducts.length === 0 ? (
                     <button
-                      onClick={handleIncludeAll}
-                      className="px-4 py-2 bg-emerald-600 hover:bg-emerald-500 text-white rounded-xl text-xs font-bold inline-flex items-center gap-1.5 shadow"
+                      type="button"
+                      onClick={() => {
+                        setSearchQuery('');
+                        setSelectedCategory('All');
+                      }}
+                      className="px-4 py-2 bg-emerald-600 hover:bg-emerald-500 text-white rounded-xl text-xs font-bold inline-flex items-center gap-1.5 shadow cursor-pointer"
                     >
                       <RotateCcw className="w-4 h-4" />
-                      <span>Include All Products</span>
+                      <span>Clear Search &amp; Category Filter</span>
                     </button>
-                  )}
+                  ) : inStockProducts.length > 0 ? (
+                    <button
+                      type="button"
+                      onClick={handleIncludeAll}
+                      className="px-4 py-2 bg-emerald-600 hover:bg-emerald-500 text-white rounded-xl text-xs font-bold inline-flex items-center gap-1.5 shadow cursor-pointer"
+                    >
+                      <RotateCcw className="w-4 h-4" />
+                      <span>Include All Matching Products</span>
+                    </button>
+                  ) : null}
                 </div>
               )}
             </div>
@@ -862,41 +999,23 @@ export const BarcodePrintModal: React.FC<BarcodePrintModalProps> = ({
         {/* TAB 2: Product Selection Table & Granular Skip Settings */}
         {activeTab === 'selection' && (
           <div className="w-full max-w-[1440px] bg-white rounded-2xl shadow-xl border border-slate-200 overflow-hidden text-xs">
-            {/* Filter toolbar inside selection tab */}
-            <div className="p-4 bg-slate-50 border-b border-slate-200 flex flex-wrap items-center justify-between gap-3">
-              <div className="relative w-full sm:w-72">
-                <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
-                <input
-                  type="text"
-                  value={searchQuery}
-                  onChange={(e) => setSearchQuery(e.target.value)}
-                  placeholder="Search SKU, name, or barcode..."
-                  className="w-full pl-9 pr-4 py-2 text-xs bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-emerald-500"
-                />
+            {/* Compact summary strip inside selection tab (uses shared Search & Category bar above) */}
+            <div className="px-4 py-2.5 bg-slate-50 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2">
+              <div className="text-xs font-semibold text-slate-700">
+                Showing <strong className="font-mono-code text-slate-900">{filteredProducts.length}</strong>{' '}
+                {selectedCategory !== 'All' ? `in "${selectedCategory}"` : 'in-stock products'}
+                {searchQuery.trim() ? ` matching "${searchQuery.trim()}"` : ''} ·{' '}
+                <strong className="text-emerald-700 font-mono-code">{selectedFilteredCount}</strong> selected to print
               </div>
 
-              <div className="flex items-center gap-2 overflow-x-auto w-full sm:w-auto">
-                <span className="text-slate-500 font-medium">Category:</span>
-                <select
-                  value={selectedCategory}
-                  onChange={(e) => setSelectedCategory(e.target.value)}
-                  className="px-3 py-1.5 bg-white border border-slate-300 rounded-lg text-slate-700 font-semibold focus:outline-none"
-                >
-                  {categories.map((cat) => (
-                    <option key={cat} value={cat}>
-                      {cat}
-                    </option>
-                  ))}
-                </select>
-
-                <button
-                  onClick={() => setActiveTab('preview')}
-                  className="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-bold ml-auto flex items-center gap-1"
-                >
-                  <span>View Print Preview</span>
-                  <ArrowRight className="w-3.5 h-3.5" />
-                </button>
-              </div>
+              <button
+                type="button"
+                onClick={() => setActiveTab('preview')}
+                className="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-bold flex items-center gap-1 cursor-pointer"
+              >
+                <span>View Print Preview ({totalPrintableCount})</span>
+                <ArrowRight className="w-3.5 h-3.5" />
+              </button>
             </div>
 
             {/* Product selection list table */}
@@ -1031,8 +1150,8 @@ export const BarcodePrintModal: React.FC<BarcodePrintModalProps> = ({
       <div className="print:hidden bg-slate-900 text-white px-4 sm:px-6 py-3 border-t border-slate-800 flex flex-wrap items-center justify-between gap-3 text-xs">
         <div className="flex items-center gap-3">
           <span className="text-slate-400">
-            Selected: <strong className="text-white font-mono-code">{selectedProductIds.size}</strong> of{' '}
-            {inStockProducts.length} In-Stock Products
+            Selected: <strong className="text-white font-mono-code">{selectedFilteredCount}</strong> of{' '}
+            {filteredProducts.length} {hasActiveFilter ? 'Matching' : 'In-Stock'} Products
           </span>
           <span className="text-slate-700">|</span>
           <span className="text-slate-400">

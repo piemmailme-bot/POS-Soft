@@ -157,32 +157,42 @@ export const InventoryManager: React.FC<InventoryManagerProps> = ({
     }
   };
 
-  // Filter products
-  const filteredProducts = products.filter((p) => {
-    const matchesCat = selectedCategory === 'All Items' || p.category === selectedCategory;
-    const q = (searchQuery || '').toLowerCase();
-    const matchesSearch =
-      (p.name || '').toLowerCase().includes(q) ||
-      (p.category || '').toLowerCase().includes(q) ||
-      (p.barcode || '').includes(q) ||
-      p.id?.toString() === q;
+  // Filter products and sort: available stock first (highest → lowest), then 0 stock at bottom
+  const filteredProducts = products
+    .filter((p) => {
+      const matchesCat = selectedCategory === 'All Items' || p.category === selectedCategory;
+      const q = (searchQuery || '').toLowerCase();
+      const matchesSearch =
+        (p.name || '').toLowerCase().includes(q) ||
+        (p.category || '').toLowerCase().includes(q) ||
+        (p.barcode || '').includes(q) ||
+        p.id?.toString() === q;
 
-    let matchesStock = true;
-    const exp = getExpiryStatus(p.expiryDate);
-    if (stockFilter === 'low') {
-      matchesStock = p.stock <= p.minStockLevel && p.stock > 0;
-    } else if (stockFilter === 'out') {
-      matchesStock = p.stock <= 0;
-    } else if (stockFilter === 'expired') {
-      matchesStock = exp.status === 'EXPIRED';
-    } else if (stockFilter === 'exp30') {
-      matchesStock = exp.status === 'EXPIRING_30';
-    } else if (stockFilter === 'exp60') {
-      matchesStock = exp.status === 'EXPIRING_30' || exp.status === 'EXPIRING_60';
-    }
+      let matchesStock = true;
+      const exp = getExpiryStatus(p.expiryDate);
+      if (stockFilter === 'low') {
+        matchesStock = p.stock <= p.minStockLevel && p.stock > 0;
+      } else if (stockFilter === 'out') {
+        matchesStock = p.stock <= 0;
+      } else if (stockFilter === 'expired') {
+        matchesStock = exp.status === 'EXPIRED';
+      } else if (stockFilter === 'exp30') {
+        matchesStock = exp.status === 'EXPIRING_30';
+      } else if (stockFilter === 'exp60') {
+        matchesStock = exp.status === 'EXPIRING_30' || exp.status === 'EXPIRING_60';
+      }
 
-    return matchesCat && matchesSearch && matchesStock;
-  });
+      return matchesCat && matchesSearch && matchesStock;
+    })
+    .sort((a, b) => {
+      const stockA = Number(a.stock || 0);
+      const stockB = Number(b.stock || 0);
+      const hasStockA = stockA > 0 ? 1 : 0;
+      const hasStockB = stockB > 0 ? 1 : 0;
+      if (hasStockB !== hasStockA) return hasStockB - hasStockA;
+      if (stockB !== stockA) return stockB - stockA;
+      return (a.name || '').localeCompare(b.name || '');
+    });
 
   // Filtered purchase transactions
   const filteredPurchases = purchaseTransactions.filter((tx) => {
