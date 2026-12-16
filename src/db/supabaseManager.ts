@@ -1047,6 +1047,7 @@ let refreshInFlight: Promise<void> | null = null;
 let lastCloudRefreshAt = 0;
 let didRunLegacyCleanupOnce = false;
 let didRunExpiryClearMigrationOnce = false;
+let didRunDemoStockReconcileOnce = false;
 
 export async function refreshLocalMemoryFromSupabase(options?: { force?: boolean }): Promise<void> {
   if (!supabase || !supabaseStatus.connected) return;
@@ -1248,6 +1249,81 @@ export async function refreshLocalMemoryFromSupabase(options?: { force?: boolean
       memoryStore.returnNotes = returns;
       memoryStore.fixedAssets = assets;
       memoryStore.drawerClosings = closings;
+
+      // One-time guarded reconciliation for POS Demo Product 001 whose first sale missed deduction on cold memoryStore
+      if (!didRunDemoStockReconcileOnce && supabase && supabaseStatus.connected) {
+        didRunDemoStockReconcileOnce = true;
+        try {
+          const { data: recRow, error: recCheckErr } = await supabase
+            .from('audit_logs')
+            .select('id')
+            .eq('id', 'mig-reconcile-pos-demo-001-2026-12-16')
+            .limit(1);
+          if (!recCheckErr && (!Array.isArray(recRow) || recRow.length === 0)) {
+            const demoProd = memoryStore.products.find(
+              (prod) =>
+                String(prod.barcode || '').trim() === '890100139562' ||
+                String(prod.name || '').trim().toLowerCase() === 'pos demo product 001'
+            );
+            if (demoProd) {
+              const pid = Number(demoProd.id);
+              const pBarcode = String(demoProd.barcode || '').trim();
+              const totalPurchased = memoryStore.purchaseTransactions
+                .filter((tx) => Number(tx.productId) === pid || (pBarcode && String(tx.barcode || '').trim() === pBarcode))
+                .reduce((sum, tx) => sum + Number(tx.addedQuantity || 0), 0);
+              const totalSold = memoryStore.ledger
+                .filter((it) => Number(it.productId) === pid || (pBarcode && String(it.barcode || '').trim() === pBarcode))
+                .reduce((sum, it) => sum + Number(it.quantity || 0), 0);
+              const creditReturns = memoryStore.returnNotes
+                .filter((rn) => Number(rn.productId) === pid && rn.noteType === 'CREDIT_NOTE')
+                .reduce((sum, rn) => sum + Number(rn.quantity || 0), 0);
+              const debitReturns = memoryStore.returnNotes
+                .filter((rn) => Number(rn.productId) === pid && rn.noteType === 'DEBIT_NOTE')
+                .reduce((sum, rn) => sum + Number(rn.quantity || 0), 0);
+
+              let expectedStock: number | null = null;
+              if (totalPurchased > 0) {
+                expectedStock = Math.max(
+                  0,
+                  Number((totalPurchased + creditReturns - debitReturns - totalSold).toFixed(3))
+                );
+              } else if (Math.abs(Number(demoProd.stock) - 98) < 0.001 && Math.abs(totalSold - 5) < 0.001) {
+                expectedStock = 95;
+              }
+
+              if (expectedStock !== null && Math.abs(expectedStock - Number(demoProd.stock)) > 0.0001) {
+                const { error: fixErr } = await supabase
+                  .from('products')
+                  .update({ stock: expectedStock })
+                  .eq('id', pid);
+                if (!fixErr) {
+                  memoryStore.products = memoryStore.products.map((prod) =>
+                    Number(prod.id) === pid ? { ...prod, stock: expectedStock! } : prod
+                  );
+                  console.log(
+                    `[Supabase Repair] Reconciled "${demoProd.name}" stock from ${demoProd.stock} -> ${expectedStock} (Purchased: ${totalPurchased}, Sold: ${totalSold})`
+                  );
+                }
+              }
+
+              await supabase
+                .from('audit_logs')
+                .upsert([
+                  {
+                    id: 'mig-reconcile-pos-demo-001-2026-12-16',
+                    timestamp: getIstDateTimeStr(),
+                    action: 'STOCK_RECONCILED',
+                    performedBy: 'SYSTEM ADMIN',
+                    details: `Reconciled "${demoProd.name}" stock from ${demoProd.stock} to ${expectedStock ?? demoProd.stock} (Purchased: ${totalPurchased}, Sold: ${totalSold}).`,
+                  },
+                ])
+                .then(() => null, () => null);
+            }
+          }
+        } catch (recErr) {
+          console.error('[Supabase Migration Error] reconcile demo product stock:', recErr);
+        }
+      }
 
       lastCloudRefreshAt = Date.now();
       console.log(`[Supabase Sync] Fast parallel refresh complete (${memoryStore.ledger.length} ledger items, ${memoryStore.products.length} products)`);
@@ -1611,6 +1687,58 @@ export async function createProduct(prod: Omit<Product, 'id'> & { id?: number })
   return newProduct;
 }
 
+async function fetchLiveProductsByIds(
+  ids: number[]
+): Promise<Map<number, { id: number; name: string; unit: string; stock: number }>> {
+  const result = new Map<number, { id: number; name: string; unit: string; stock: number }>();
+  const uniqueIds = Array.from(
+    new Set(ids.map((n) => Number(n)).filter((n) => Number.isFinite(n) && n > 0))
+  );
+  if (uniqueIds.length === 0) return result;
+
+  if (supabase && supabaseStatus.connected) {
+    try {
+      const { data, error } = await supabase
+        .from('products')
+        .select('id, name, unit, stock')
+        .in('id', uniqueIds);
+      if (!error && Array.isArray(data)) {
+        for (const row of data) {
+          const pid = Number(row.id);
+          const liveStock = Number(row.stock ?? 0);
+          const safeStock = Number.isFinite(liveStock) ? liveStock : 0;
+          result.set(pid, {
+            id: pid,
+            name: String(row.name || `Product #${pid}`),
+            unit: String(row.unit || 'PCS'),
+            stock: safeStock,
+          });
+          const idx = memoryStore.products.findIndex((p) => Number(p.id) === pid);
+          if (idx >= 0) {
+            memoryStore.products[idx] = { ...memoryStore.products[idx], stock: safeStock };
+          }
+        }
+        return result;
+      }
+    } catch (e) {
+      console.error('[Supabase Exception] fetchLiveProductsByIds:', e);
+    }
+  }
+
+  for (const pid of uniqueIds) {
+    const prod = memoryStore.products.find((p) => Number(p.id) === pid);
+    if (prod) {
+      result.set(pid, {
+        id: Number(prod.id),
+        name: prod.name,
+        unit: prod.unit,
+        stock: Number(prod.stock || 0),
+      });
+    }
+  }
+  return result;
+}
+
 export async function updateProduct(id: number, updates: Partial<Product>): Promise<{ success: boolean; error?: string }> {
   const sanitizedUpdates: Partial<Product> = { ...updates };
   const numericFields: (keyof Product)[] = [
@@ -1937,23 +2065,46 @@ export async function addLedgerItems(
     return { success: true, insertedCount: 0 };
   }
 
-  // Atomic stock check & deduction when requested by live POS checkout
+  // Atomic stock check against LIVE Supabase products (never rely on cold/stale memoryStore)
+  const qtyByProduct = new Map<number, number>();
+  let liveProductsBeforeSale = new Map<number, { id: number; name: string; unit: string; stock: number }>();
+  let invoiceAlreadyCommitted = false;
+
   if (invoiceData.commitStock && items.length > 0) {
-    const qtyByProduct = new Map<number, number>();
     for (const it of items) {
       const pid = Number(it.productId || 0);
       if (pid > 0) {
         qtyByProduct.set(pid, (qtyByProduct.get(pid) || 0) + Number(it.quantity || 0));
       }
     }
-    for (const [pid, reqQty] of qtyByProduct.entries()) {
-      const prod = memoryStore.products.find((p) => Number(p.id) === pid);
-      if (prod && Number(prod.stock) + 0.0001 < reqQty) {
-        return {
-          success: false,
-          insertedCount: 0,
-          error: `Insufficient stock for "${prod.name}". Available: ${prod.stock} ${prod.unit}, Requested: ${reqQty} ${prod.unit}`,
-        };
+
+    const candidateInvNo = String(invoiceData.invoiceNo || items[0]?.invoiceNo || '').trim();
+    if (candidateInvNo && supabase && supabaseStatus.connected) {
+      try {
+        const { data: existingInv } = await supabase
+          .from('Invoice Analytics')
+          .select('invoiceNo')
+          .eq('invoiceNo', candidateInvNo)
+          .limit(1);
+        if (Array.isArray(existingInv) && existingInv.length > 0) {
+          invoiceAlreadyCommitted = true;
+        }
+      } catch {
+        // Ignore lookup error and proceed normally
+      }
+    }
+
+    liveProductsBeforeSale = await fetchLiveProductsByIds(Array.from(qtyByProduct.keys()));
+    if (!invoiceAlreadyCommitted) {
+      for (const [pid, reqQty] of qtyByProduct.entries()) {
+        const prod = liveProductsBeforeSale.get(pid);
+        if (prod && Number(prod.stock) + 0.0001 < reqQty) {
+          return {
+            success: false,
+            insertedCount: 0,
+            error: `Insufficient stock for "${prod.name}". Available: ${prod.stock} ${prod.unit}, Requested: ${reqQty} ${prod.unit}`,
+          };
+        }
       }
     }
   }
@@ -2208,22 +2359,18 @@ export async function addLedgerItems(
     }
   }
 
-  // Commit stock deductions after ledger insert succeeds
+  // Commit stock deductions after ledger insert succeeds using authoritative LIVE Supabase stock
   const updatedStocks: Record<number, number> = {};
-  if (invoiceData.commitStock && items.length > 0) {
-    const qtyByProduct = new Map<number, number>();
-    for (const it of items) {
-      const pid = Number(it.productId || 0);
-      if (pid > 0) {
-        qtyByProduct.set(pid, (qtyByProduct.get(pid) || 0) + Number(it.quantity || 0));
-      }
-    }
+  if (invoiceData.commitStock && items.length > 0 && qtyByProduct.size > 0 && !invoiceAlreadyCommitted) {
+    const liveProductsNow = await fetchLiveProductsByIds(Array.from(qtyByProduct.keys()));
     for (const [pid, soldQty] of qtyByProduct.entries()) {
-      const prod = memoryStore.products.find((p) => Number(p.id) === pid);
-      if (prod) {
-        const nextStock = Math.max(0, Number((Number(prod.stock) - soldQty).toFixed(3)));
-        await updateProduct(pid, { stock: nextStock });
-        updatedStocks[pid] = nextStock;
+      const liveProd = liveProductsNow.get(pid) || liveProductsBeforeSale.get(pid);
+      if (liveProd) {
+        const nextStock = Math.max(0, Number((Number(liveProd.stock) - soldQty).toFixed(3)));
+        const updRes = await updateProduct(pid, { stock: nextStock });
+        if (updRes.success) {
+          updatedStocks[pid] = nextStock;
+        }
       }
     }
   }
@@ -4790,7 +4937,8 @@ export async function addReturnNote(
     : [note, ...memoryStore.returnNotes];
 
   if (!existing && note.productId > 0 && note.quantity > 0) {
-    const prod = memoryStore.products.find((p) => Number(p.id) === Number(note.productId));
+    const liveMap = await fetchLiveProductsByIds([Number(note.productId)]);
+    const prod = liveMap.get(Number(note.productId));
     if (prod) {
       const delta = note.noteType === 'CREDIT_NOTE' ? note.quantity : -note.quantity;
       const nextStock = Math.max(0, Number((Number(prod.stock) + delta).toFixed(3)));
@@ -4823,7 +4971,8 @@ export async function addReturnNote(
 export async function deleteReturnNote(id: string): Promise<boolean> {
   const existing = memoryStore.returnNotes.find((n) => n.id === id);
   if (existing && existing.productId > 0 && existing.quantity > 0) {
-    const prod = memoryStore.products.find((p) => Number(p.id) === Number(existing.productId));
+    const liveMap = await fetchLiveProductsByIds([Number(existing.productId)]);
+    const prod = liveMap.get(Number(existing.productId));
     if (prod) {
       const reverseDelta = existing.noteType === 'CREDIT_NOTE' ? -existing.quantity : existing.quantity;
       const nextStock = Math.max(0, Number((Number(prod.stock) + reverseDelta).toFixed(3)));
