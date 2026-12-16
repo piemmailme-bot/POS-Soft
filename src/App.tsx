@@ -206,6 +206,37 @@ export default function App() {
   const [products, setProducts] = useState<Product[]>([]);
   const [ledger, setLedger] = useState<SaleTransactionItem[]>([]);
   const [cashiers, setCashiers] = useState<CashierUser[]>(INITIAL_CASHIERS);
+  const sanitizeAdminSettings = (
+    incoming: Partial<AdminStoreSettings> | null | undefined,
+    fallback: AdminStoreSettings = INITIAL_ADMIN_SETTINGS
+  ): AdminStoreSettings => {
+    const merged: AdminStoreSettings = {
+      ...fallback,
+      ...(incoming || {}),
+    };
+    const nextMode = getTransactionMode(merged);
+    const sellActive = nextMode === 'BOTH' || nextMode === 'ONLY_SELL';
+    let nextUpi =
+      incoming?.upiPaymentsEnabled !== undefined
+        ? Boolean(incoming.upiPaymentsEnabled)
+        : fallback.upiPaymentsEnabled !== false;
+    let nextCash =
+      incoming?.cashPaymentsEnabled !== undefined
+        ? Boolean(incoming.cashPaymentsEnabled)
+        : fallback.cashPaymentsEnabled !== false;
+    if (sellActive && !nextUpi && !nextCash) {
+      nextUpi = true;
+      nextCash = true;
+    }
+    return {
+      ...merged,
+      transactionMode: nextMode,
+      transactionsEnabled: sellActive,
+      upiPaymentsEnabled: nextUpi,
+      cashPaymentsEnabled: nextCash,
+    };
+  };
+
   const [adminSettings, setAdminSettings] = useState<AdminStoreSettings>(INITIAL_ADMIN_SETTINGS);
   const [auditLogs, setAuditLogs] = useState<AdminAuditLog[]>([]);
   const [loosePackets, setLoosePackets] = useState<LoosePacket[]>([]);
@@ -488,7 +519,7 @@ export default function App() {
             setCashiers(dataCashiers);
           }
           if (dataSettings && typeof dataSettings === 'object' && Object.keys(dataSettings).length > 0) {
-            setAdminSettings(dataSettings);
+            setAdminSettings((prev) => sanitizeAdminSettings(dataSettings, prev));
           }
           if (Array.isArray(dataCategories)) {
             setCategories(dataCategories);
@@ -1036,7 +1067,7 @@ export default function App() {
           setCashiers(data.cashiers);
         }
         if (data.settings && typeof data.settings === 'object' && Object.keys(data.settings).length > 0) {
-          setAdminSettings(data.settings);
+          setAdminSettings((prev) => sanitizeAdminSettings(data.settings, prev));
         }
       });
 

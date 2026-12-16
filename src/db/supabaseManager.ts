@@ -3127,17 +3127,32 @@ export async function getAdminSettings(): Promise<AdminStoreSettings> {
 
 export async function updateAdminSettings(settings: AdminStoreSettings): Promise<boolean> {
   const latestLocks = await loadLatestCashierLocks();
+  let baseSettings: AdminStoreSettings = memoryStore.settings;
+  if (supabase && supabaseStatus.connected) {
+    try {
+      const { data: existingRow, error: readErr } = await supabase
+        .from('admin_settings')
+        .select('*')
+        .eq('id', 1)
+        .single();
+      if (!readErr && existingRow) {
+        baseSettings = deserializeAdminSettingsFromDb(existingRow, false);
+      }
+    } catch {
+      // fall back to memoryStore.settings
+    }
+  }
   const mergedSettings: AdminStoreSettings = {
-    ...memoryStore.settings,
+    ...baseSettings,
     ...settings,
     upiPaymentsEnabled:
       settings?.upiPaymentsEnabled !== undefined
         ? Boolean(settings.upiPaymentsEnabled)
-        : memoryStore.settings.upiPaymentsEnabled !== false,
+        : baseSettings.upiPaymentsEnabled !== false,
     cashPaymentsEnabled:
       settings?.cashPaymentsEnabled !== undefined
         ? Boolean(settings.cashPaymentsEnabled)
-        : memoryStore.settings.cashPaymentsEnabled !== false,
+        : baseSettings.cashPaymentsEnabled !== false,
   };
   const normalized = deserializeAdminSettingsFromDb(
     serializeAdminSettingsForDb(mergedSettings, latestLocks),
