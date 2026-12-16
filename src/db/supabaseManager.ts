@@ -1194,7 +1194,21 @@ export async function refreshLocalMemoryFromSupabase(options?: { force?: boolean
       if (!c.error && Array.isArray(c.data) && c.data.length > 0) {
         memoryStore.cashiers = c.data.filter((row: any) => row?.role !== 'Developer');
       }
-      if (s.data) memoryStore.settings = deserializeAdminSettingsFromDb(s.data);
+      if (s.data) {
+        const rawMode = normalizeTransactionMode(s.data);
+        const rawSellOn = rawMode === 'BOTH' || rawMode === 'ONLY_SELL';
+        const rawUpiOff = (s.data.upiPaymentsEnabled ?? s.data.upi_payments_enabled) === false;
+        const rawCashOff = (s.data.cashPaymentsEnabled ?? s.data.cash_payments_enabled) === false;
+        const normalized = deserializeAdminSettingsFromDb(s.data);
+        memoryStore.settings = normalized;
+        if (rawSellOn && rawUpiOff && rawCashOff && supabase && supabaseStatus.connected) {
+          const healedRow = serializeAdminSettingsForDb(normalized, memoryStore.cashierLocks);
+          supabase.from('admin_settings').upsert(healedRow).then(
+            () => console.log('[Supabase Repair] Re-enabled UPI & Cash payment channels in admin_settings'),
+            (err) => console.error('[Supabase Repair Error] admin_settings:', err)
+          );
+        }
+      }
       if (!cat.error && Array.isArray(cat.data)) memoryStore.categories = cat.data.map(r => r.name);
       if (!al.error && Array.isArray(al.data)) {
         const mergedAuditMap = new Map<string, AdminAuditLog>();
@@ -3000,11 +3014,19 @@ function serializeAdminSettingsForDb(
     cleanNotice ? ` ${cleanNotice}` : ''
   }`;
 
+  const sellActive = mode === 'BOTH' || mode === 'ONLY_SELL';
+  let upiEnabled = settings.upiPaymentsEnabled !== false;
+  let cashEnabled = settings.cashPaymentsEnabled !== false;
+  if (sellActive && !upiEnabled && !cashEnabled) {
+    upiEnabled = true;
+    cashEnabled = true;
+  }
+
   return {
     id: 1,
-    transactionsEnabled: mode === 'BOTH' || mode === 'ONLY_SELL',
-    upiPaymentsEnabled: Boolean(settings.upiPaymentsEnabled),
-    cashPaymentsEnabled: Boolean(settings.cashPaymentsEnabled),
+    transactionsEnabled: sellActive,
+    upiPaymentsEnabled: upiEnabled,
+    cashPaymentsEnabled: cashEnabled,
     memberDiscountPercent: Number(settings.memberDiscountPercent || 0),
     emergencyNotice: encodedNotice,
     haltReason: settings.haltReason || '',
@@ -3032,11 +3054,21 @@ function deserializeAdminSettingsFromDb(data: any, syncLocks = true): AdminStore
     .replace(/\[CASHIER_LOCKS:[A-Za-z0-9_-]+\]/g, '')
     .trim();
 
+  const sellActive = mode === 'BOTH' || mode === 'ONLY_SELL';
+  const rawUpi = data?.upiPaymentsEnabled ?? data?.upi_payments_enabled;
+  const rawCash = data?.cashPaymentsEnabled ?? data?.cash_payments_enabled;
+  let upiEnabled = rawUpi === undefined || rawUpi === null ? true : Boolean(rawUpi);
+  let cashEnabled = rawCash === undefined || rawCash === null ? true : Boolean(rawCash);
+  if (sellActive && !upiEnabled && !cashEnabled) {
+    upiEnabled = true;
+    cashEnabled = true;
+  }
+
   return {
-    transactionsEnabled: mode === 'BOTH' || mode === 'ONLY_SELL',
+    transactionsEnabled: sellActive,
     transactionMode: mode,
-    upiPaymentsEnabled: Boolean(data?.upiPaymentsEnabled ?? true),
-    cashPaymentsEnabled: Boolean(data?.cashPaymentsEnabled ?? true),
+    upiPaymentsEnabled: upiEnabled,
+    cashPaymentsEnabled: cashEnabled,
     creditSalesEnabled:
       data?.creditSalesEnabled !== undefined
         ? Boolean(data.creditSalesEnabled)
@@ -3071,8 +3103,19 @@ export async function getAdminSettings(): Promise<AdminStoreSettings> {
     try {
       const { data, error } = await supabase.from('admin_settings').select('*').eq('id', 1).single();
       if (!error && data) {
+        const rawMode = normalizeTransactionMode(data);
+        const rawSellOn = rawMode === 'BOTH' || rawMode === 'ONLY_SELL';
+        const rawUpiOff = (data.upiPaymentsEnabled ?? data.upi_payments_enabled) === false;
+        const rawCashOff = (data.cashPaymentsEnabled ?? data.cash_payments_enabled) === false;
         const normalized = deserializeAdminSettingsFromDb(data, true);
         memoryStore.settings = normalized;
+        if (rawSellOn && rawUpiOff && rawCashOff) {
+          const healedRow = serializeAdminSettingsForDb(normalized, memoryStore.cashierLocks);
+          await supabase.from('admin_settings').upsert(healedRow).then(
+            () => console.log('[Supabase Repair] Re-enabled UPI & Cash payment channels in admin_settings'),
+            (err) => console.error('[Supabase Repair Error] admin_settings:', err)
+          );
+        }
         return normalized;
       }
     } catch (e) {
@@ -3084,8 +3127,20 @@ export async function getAdminSettings(): Promise<AdminStoreSettings> {
 
 export async function updateAdminSettings(settings: AdminStoreSettings): Promise<boolean> {
   const latestLocks = await loadLatestCashierLocks();
+  const mergedSettings: AdminStoreSettings = {
+    ...memoryStore.settings,
+    ...settings,
+    upiPaymentsEnabled:
+      settings?.upiPaymentsEnabled !== undefined
+        ? Boolean(settings.upiPaymentsEnabled)
+        : memoryStore.settings.upiPaymentsEnabled !== false,
+    cashPaymentsEnabled:
+      settings?.cashPaymentsEnabled !== undefined
+        ? Boolean(settings.cashPaymentsEnabled)
+        : memoryStore.settings.cashPaymentsEnabled !== false,
+  };
   const normalized = deserializeAdminSettingsFromDb(
-    serializeAdminSettingsForDb(settings, latestLocks),
+    serializeAdminSettingsForDb(mergedSettings, latestLocks),
     false
   );
   if (supabase && supabaseStatus.connected) {

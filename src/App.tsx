@@ -1443,10 +1443,26 @@ export default function App() {
     if (!ensureCloudStorageActive()) return;
     const prevMode = getTransactionMode(adminSettings);
     const nextMode = getTransactionMode(newSettings);
+    const sellActive = nextMode === 'BOTH' || nextMode === 'ONLY_SELL';
+    let nextUpi =
+      newSettings.upiPaymentsEnabled !== undefined
+        ? Boolean(newSettings.upiPaymentsEnabled)
+        : adminSettings.upiPaymentsEnabled !== false;
+    let nextCash =
+      newSettings.cashPaymentsEnabled !== undefined
+        ? Boolean(newSettings.cashPaymentsEnabled)
+        : adminSettings.cashPaymentsEnabled !== false;
+    if (sellActive && !nextUpi && !nextCash) {
+      nextUpi = true;
+      nextCash = true;
+    }
     const normalizedSettings: AdminStoreSettings = {
+      ...adminSettings,
       ...newSettings,
+      upiPaymentsEnabled: nextUpi,
+      cashPaymentsEnabled: nextCash,
       transactionMode: nextMode,
-      transactionsEnabled: nextMode === 'BOTH' || nextMode === 'ONLY_SELL',
+      transactionsEnabled: sellActive,
     };
     setAdminSettings(normalizedSettings);
 

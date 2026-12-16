@@ -744,13 +744,20 @@ export const AdminControlPanel: React.FC<AdminControlPanelProps> = ({
                 <input
                   type="checkbox"
                   checked={adminSettings.upiPaymentsEnabled}
-                  onChange={(e) =>
+                  disabled={adminSettings.upiPaymentsEnabled && !adminSettings.cashPaymentsEnabled}
+                  title={
+                    adminSettings.upiPaymentsEnabled && !adminSettings.cashPaymentsEnabled
+                      ? 'Keep at least one payment channel (UPI or Cash) enabled for POS billing'
+                      : 'Toggle Online UPI / QR payments'
+                  }
+                  onChange={(e) => {
+                    if (!e.target.checked && !adminSettings.cashPaymentsEnabled) return;
                     onUpdateAdminSettings({
                       ...adminSettings,
                       upiPaymentsEnabled: e.target.checked,
-                    })
-                  }
-                  className="w-5 h-5 accent-emerald-600 rounded cursor-pointer"
+                    });
+                  }}
+                  className="w-5 h-5 accent-emerald-600 rounded cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
                 />
               </div>
 
@@ -771,15 +778,27 @@ export const AdminControlPanel: React.FC<AdminControlPanelProps> = ({
                 <input
                   type="checkbox"
                   checked={adminSettings.cashPaymentsEnabled}
-                  onChange={(e) =>
+                  disabled={adminSettings.cashPaymentsEnabled && !adminSettings.upiPaymentsEnabled}
+                  title={
+                    adminSettings.cashPaymentsEnabled && !adminSettings.upiPaymentsEnabled
+                      ? 'Keep at least one payment channel (UPI or Cash) enabled for POS billing'
+                      : 'Toggle Physical Cash payments'
+                  }
+                  onChange={(e) => {
+                    if (!e.target.checked && !adminSettings.upiPaymentsEnabled) return;
                     onUpdateAdminSettings({
                       ...adminSettings,
                       cashPaymentsEnabled: e.target.checked,
-                    })
-                  }
-                  className="w-5 h-5 accent-emerald-600 rounded cursor-pointer"
+                    });
+                  }}
+                  className="w-5 h-5 accent-emerald-600 rounded cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
                 />
               </div>
+              {(!adminSettings.upiPaymentsEnabled || !adminSettings.cashPaymentsEnabled) && (
+                <p className="text-[10.5px] text-amber-700 bg-amber-50 border border-amber-200 rounded-lg px-2.5 py-1.5 font-medium">
+                  At least one payment channel (UPI or Cash) remains active while POS sales are open. To pause all billing, use Transaction Category above.
+                </p>
+              )}
 
               {/* Member Credit (Udhaar) Toggle */}
               <div className="p-3 bg-slate-50 rounded-xl border border-slate-200 flex items-center justify-between">

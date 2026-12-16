@@ -1235,12 +1235,18 @@ export const PosTerminal: React.FC<PosTerminalProps> = ({
                   <div className="pt-1 space-y-1.5">
                     <div className="grid grid-cols-2 gap-1.5">
                       <button
+                        type="button"
                         onClick={() => onProceedToPayment('UPI')}
-                        disabled={adminSettings && !adminSettings.upiPaymentsEnabled}
-                        className={`py-2 px-2.5 rounded-lg font-bold text-[11px] flex items-center justify-center gap-1.5 shadow-sm transition-all cursor-pointer ${
-                          adminSettings && !adminSettings.upiPaymentsEnabled
+                        disabled={adminSettings?.upiPaymentsEnabled === false}
+                        title={
+                          adminSettings?.upiPaymentsEnabled === false
+                            ? 'UPI QR is paused in Admin Control Panel'
+                            : 'Collect payment via UPI QR (Shortcut: F8)'
+                        }
+                        className={`py-2 px-2.5 rounded-lg font-bold text-[11px] flex items-center justify-center gap-1.5 shadow-sm transition-all ${
+                          adminSettings?.upiPaymentsEnabled === false
                             ? 'bg-slate-300 text-slate-500 cursor-not-allowed'
-                            : 'bg-emerald-600 hover:bg-emerald-500 text-white'
+                            : 'bg-emerald-600 hover:bg-emerald-500 text-white cursor-pointer'
                         }`}
                       >
                         <QrCode className="w-3.5 h-3.5 text-emerald-200" />
@@ -1248,12 +1254,18 @@ export const PosTerminal: React.FC<PosTerminalProps> = ({
                       </button>
 
                       <button
+                        type="button"
                         onClick={() => onProceedToPayment('CASH')}
-                        disabled={adminSettings && !adminSettings.cashPaymentsEnabled}
-                        className={`py-2 px-2.5 rounded-lg font-bold text-[11px] flex items-center justify-center gap-1.5 shadow-sm transition-all cursor-pointer ${
-                          adminSettings && !adminSettings.cashPaymentsEnabled
+                        disabled={adminSettings?.cashPaymentsEnabled === false}
+                        title={
+                          adminSettings?.cashPaymentsEnabled === false
+                            ? 'Cash payment is paused in Admin Control Panel'
+                            : 'Collect payment in Cash (Shortcut: F9)'
+                        }
+                        className={`py-2 px-2.5 rounded-lg font-bold text-[11px] flex items-center justify-center gap-1.5 shadow-sm transition-all ${
+                          adminSettings?.cashPaymentsEnabled === false
                             ? 'bg-slate-300 text-slate-500 cursor-not-allowed'
-                            : 'bg-slate-900 hover:bg-slate-800 text-white'
+                            : 'bg-slate-900 hover:bg-slate-800 text-white cursor-pointer'
                         }`}
                       >
                         <Banknote className="w-3.5 h-3.5 text-amber-400" />
@@ -1265,10 +1277,16 @@ export const PosTerminal: React.FC<PosTerminalProps> = ({
                       type="button"
                       onClick={() => onProceedToPayment('SPLIT')}
                       disabled={
-                        adminSettings &&
-                        (!adminSettings.cashPaymentsEnabled || !adminSettings.upiPaymentsEnabled)
+                        adminSettings?.cashPaymentsEnabled === false ||
+                        adminSettings?.upiPaymentsEnabled === false
                       }
-                      className="w-full py-1.5 px-2 rounded-lg font-bold text-[10.5px] flex items-center justify-center gap-1 bg-indigo-50 hover:bg-indigo-100 text-indigo-900 border border-indigo-200 disabled:opacity-40 cursor-pointer transition-colors"
+                      title={
+                        adminSettings?.cashPaymentsEnabled === false ||
+                        adminSettings?.upiPaymentsEnabled === false
+                          ? 'Requires both Cash and UPI to be enabled in Admin Control Panel'
+                          : 'Split bill between Cash and UPI'
+                      }
+                      className="w-full py-1.5 px-2 rounded-lg font-bold text-[10.5px] flex items-center justify-center gap-1 bg-indigo-50 hover:bg-indigo-100 text-indigo-900 border border-indigo-200 disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer transition-colors"
                     >
                       <Split className="w-3 h-3 text-indigo-600" />
                       <span>Split (Cash+UPI)</span>
