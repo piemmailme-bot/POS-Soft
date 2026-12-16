@@ -1982,6 +1982,7 @@ export default function App() {
         const errMsg =
           ledgerResData?.error || 'Invoice recorded locally, but server stock/ledger sync failed.';
         console.warn('[Ledger Sync Notice]', errMsg);
+        void reloadStoreData({ syncCloud: true });
         setRefreshNotice({
           type: 'warning',
           message: errMsg,
@@ -2232,10 +2233,12 @@ export default function App() {
 
     setProducts((prev) => prev.map((p) => (p.id === safeUpdated.id ? safeUpdated : p)));
     try {
+      // Never transmit stock during Edit Product so concurrent sales/restocks cannot be overwritten
+      const { stock: _lockedStockOmitted, ...metadataOnlyPayload } = safeUpdated;
       const res = await authFetch(`/api/products/${safeUpdated.id}`, {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(safeUpdated),
+        body: JSON.stringify(metadataOnlyPayload),
       });
       if (res.status === 503) {
         checkCloudStorageStatus(false);
@@ -2384,7 +2387,7 @@ export default function App() {
     setProducts((prev) => prev.map((p) => (p.id === product.id ? updatedProduct : p)));
 
     const updatePayload = {
-      stock: updatedProduct.stock,
+      stockDelta: addedQuantity,
       costPrice: updatedProduct.costPrice,
       gstPercent: updatedProduct.gstPercent,
       batchNo: updatedProduct.batchNo,
@@ -2398,6 +2401,7 @@ export default function App() {
     };
 
     let syncedOk = false;
+    let authoritativeNewStock = newStock;
     for (let attempt = 0; attempt < 2; attempt++) {
       try {
         const putRes = await authFetch(`/api/products/${product.id}`, {
@@ -2412,6 +2416,9 @@ export default function App() {
         if (putRes.ok) {
           const json = await putRes.json().catch(() => ({ success: true }));
           if (json?.success !== false) {
+            if (typeof json?.stock === 'number' && Number.isFinite(json.stock)) {
+              authoritativeNewStock = json.stock;
+            }
             syncedOk = true;
             break;
           }
@@ -2428,12 +2435,24 @@ export default function App() {
       return false;
     }
 
+    const syncedProduct: Product =
+      authoritativeNewStock !== updatedProduct.stock
+        ? { ...updatedProduct, stock: authoritativeNewStock }
+        : updatedProduct;
+    if (authoritativeNewStock !== updatedProduct.stock) {
+      setProducts((prev) => prev.map((p) => (p.id === product.id ? syncedProduct : p)));
+    }
+    const authoritativePrevStock = Math.max(
+      0,
+      Number((authoritativeNewStock - addedQuantity).toFixed(3))
+    );
+
     await recordPurchaseTransaction({
       entryType: options?.entryType || 'FILL_EXISTING',
-      product: updatedProduct,
-      previousStock,
+      product: syncedProduct,
+      previousStock: authoritativePrevStock,
       addedQuantity,
-      newStock,
+      newStock: authoritativeNewStock,
       purchaseDate: options?.purchaseDate,
       purchasePrice: updatedProduct.costPrice,
       gstPercent: updatedProduct.gstPercent,

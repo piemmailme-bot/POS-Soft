@@ -1739,8 +1739,23 @@ async function fetchLiveProductsByIds(
   return result;
 }
 
-export async function updateProduct(id: number, updates: Partial<Product>): Promise<{ success: boolean; error?: string }> {
-  const sanitizedUpdates: Partial<Product> = { ...updates };
+export async function updateProduct(
+  id: number,
+  updates: Partial<Product> & { stockDelta?: number }
+): Promise<{ success: boolean; stock?: number; error?: string }> {
+  const { stockDelta, ...restUpdates } = updates;
+  const sanitizedUpdates: Partial<Product> = { ...restUpdates };
+
+  // When stockDelta is provided (e.g. Fill Existing Stock), compute next stock from LIVE Supabase stock
+  if (stockDelta !== undefined && Number.isFinite(Number(stockDelta))) {
+    const liveMap = await fetchLiveProductsByIds([id]);
+    const liveProd = liveMap.get(id);
+    const baseStock = liveProd
+      ? Number(liveProd.stock || 0)
+      : Number(memoryStore.products.find((p) => Number(p.id) === id)?.stock || 0);
+    sanitizedUpdates.stock = Math.max(0, Number((baseStock + Number(stockDelta)).toFixed(3)));
+  }
+
   const numericFields: (keyof Product)[] = [
     'sellingPrice',
     'costPrice',
@@ -1830,7 +1845,10 @@ export async function updateProduct(id: number, updates: Partial<Product>): Prom
     p.id === id ? { ...p, ...sanitizedUpdates } : p
   );
   saveStoreToDisk();
-  return { success: true };
+  return {
+    success: true,
+    ...(sanitizedUpdates.stock !== undefined ? { stock: Number(sanitizedUpdates.stock) } : {}),
+  };
 }
 
 export async function deleteProduct(id: number): Promise<boolean> {
