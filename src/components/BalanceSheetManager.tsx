@@ -24,6 +24,8 @@ import {
   Users,
   Undo2,
   Building2,
+  ChevronDown,
+  ChevronUp,
 } from 'lucide-react';
 import {
   Product,
@@ -44,6 +46,7 @@ import {
   isSupplierCommissionVoucher,
   getEffectivePurchaseGst,
   getPurchaseGstSplit,
+  getPurchaseBaseAmount,
 } from '../utils/supplierLedger';
 import { isDrawerTopUpVoucher } from '../utils/cashDrawer';
 import { FixedAssetRegisterManager } from './FixedAssetRegisterManager';
@@ -158,6 +161,7 @@ export const BalanceSheetManager: React.FC<BalanceSheetManagerProps> = ({
   const [printTarget, setPrintTarget] = useState<PrintTarget>('CURRENT');
   const [voucherSearch, setVoucherSearch] = useState('');
   const [confirmDeleteVoucherId, setConfirmDeleteVoucherId] = useState<string | null>(null);
+  const [showStockRecon, setShowStockRecon] = useState(false);
 
   useEffect(() => {
     const handleAfterPrint = () => setPrintTarget('CURRENT');
@@ -1139,36 +1143,120 @@ export const BalanceSheetManager: React.FC<BalanceSheetManagerProps> = ({
     );
     const roundOffIncome = r2(salesRoundOff + gstSplitRoundOff);
 
-    // 3. Closing Stock Valuation as on effectiveEnd (Valued at Cost Excl. GST per AS-2)
+    // 3. Closing Stock Valuation as on effectiveEnd (Valued at AS-2 FIFO Purchase Batch Cost Excl. GST)
     const soldAfterEndMap = new Map<number, number>();
     const purchasedAfterEndMap = new Map<number, number>();
+    const purchasesByProdToEnd = new Map<number, PurchaseTransaction[]>();
+    const periodPurchBaseByProd = new Map<number, { base: number; qty: number; name: string }>();
+    const periodCogsByProd = new Map<number, { cost: number; qty: number; name: string }>();
 
-    if (effectiveEnd) {
-      activeLedger.forEach((item) => {
-        const d = extractDatePart(item.saleDate);
-        if (d && d > effectiveEnd) {
-          soldAfterEndMap.set(
-            item.productId,
-            (soldAfterEndMap.get(item.productId) || 0) + Number(item.quantity || 0)
-          );
-        }
-      });
-      activePurchases.forEach((tx) => {
-        const d = extractDatePart(tx.purchaseDate);
-        if (d && d > effectiveEnd) {
-          purchasedAfterEndMap.set(
-            tx.productId,
-            (purchasedAfterEndMap.get(tx.productId) || 0) + Number(tx.addedQuantity || 0)
-          );
-        }
-      });
-    }
+    activePurchases.forEach((tx) => {
+      const d = extractDatePart(tx.purchaseDate);
+      if (effectiveEnd && d && d > effectiveEnd) {
+        purchasedAfterEndMap.set(
+          tx.productId,
+          (purchasedAfterEndMap.get(tx.productId) || 0) + Number(tx.addedQuantity || 0)
+        );
+      } else {
+        const list = purchasesByProdToEnd.get(tx.productId) || [];
+        list.push(tx);
+        purchasesByProdToEnd.set(tx.productId, list);
+      }
+    });
+
+    periodPurchases.forEach((tx) => {
+      const txAutoGst = Number(tx.totalGstAmount || 0);
+      const txBase =
+        Number(tx.baseAmount || 0) > 0
+          ? Number(tx.baseAmount || 0)
+          : Math.max(0, Number(tx.totalAmount || 0) - txAutoGst);
+      const prev = periodPurchBaseByProd.get(tx.productId) || {
+        base: 0,
+        qty: 0,
+        name: tx.productName || `Product #${tx.productId}`,
+      };
+      prev.base += txBase;
+      prev.qty += Number(tx.addedQuantity || 0);
+      periodPurchBaseByProd.set(tx.productId, prev);
+    });
+
+    debitNotes.forEach((n) => {
+      const prev = periodPurchBaseByProd.get(n.productId) || {
+        base: 0,
+        qty: 0,
+        name: n.productName || `Product #${n.productId}`,
+      };
+      prev.base -= Number(n.baseAmount || 0);
+      prev.qty -= Number(n.quantity || 0);
+      periodPurchBaseByProd.set(n.productId, prev);
+    });
+
+    activeLedger.forEach((item) => {
+      const d = extractDatePart(item.saleDate);
+      if (effectiveEnd && d && d > effectiveEnd) {
+        soldAfterEndMap.set(
+          item.productId,
+          (soldAfterEndMap.get(item.productId) || 0) + Number(item.quantity || 0)
+        );
+      }
+      if (!d) return;
+      if (effectiveStart && d < effectiveStart) return;
+      if (effectiveEnd && d > effectiveEnd) return;
+      const prod = productMap.get(item.productId);
+      const unitCostBase =
+        item.costPrice && Number(item.costPrice) > 0
+          ? Number(item.costPrice)
+          : Number(prod?.costPrice || 0);
+      const qty = Number(item.quantity || 0);
+      const prev = periodCogsByProd.get(item.productId) || {
+        cost: 0,
+        qty: 0,
+        name: item.productName || prod?.name || `Product #${item.productId}`,
+      };
+      prev.cost += qty * unitCostBase;
+      prev.qty += qty;
+      periodCogsByProd.set(item.productId, prev);
+    });
+
+    creditNotes.forEach((n) => {
+      const prod = productMap.get(n.productId);
+      const unitCost = Number(prod?.costPrice || n.unitPriceWD || n.unitRateExclGst || 0);
+      const qty = Number(n.quantity || 0);
+      const prev = periodCogsByProd.get(n.productId) || {
+        cost: 0,
+        qty: 0,
+        name: n.productName || prod?.name || `Product #${n.productId}`,
+      };
+      prev.cost -= qty * unitCost;
+      prev.qty -= qty;
+      periodCogsByProd.set(n.productId, prev);
+    });
 
     let closingStockBase = 0;
+    let catalogClosingStockBase = 0;
     let closingStockInclGst = 0;
     let totalClosingUnits = 0;
 
+    interface StockReconRow {
+      productId: number;
+      name: string;
+      unit: string;
+      qtyAsOfEnd: number;
+      catalogCostPrice: number;
+      catalogClosingBase: number;
+      batchClosingBase: number;
+      valuationDiff: number;
+      purchasedQty: number;
+      purchasedBase: number;
+      soldQty: number;
+      soldCogsBase: number;
+      impliedGap: number;
+    }
+    const stockReconRows: StockReconRow[] = [];
+    const seenProdIds = new Set<number>();
+
     products.forEach((p) => {
+      seenProdIds.add(p.id);
       const soldAfter = soldAfterEndMap.get(p.id) || 0;
       const purchAfter = purchasedAfterEndMap.get(p.id) || 0;
       const qtyAsOfEnd = Math.max(0, Number(p.stock || 0) + soldAfter - purchAfter);
@@ -1176,19 +1264,112 @@ export const BalanceSheetManager: React.FC<BalanceSheetManagerProps> = ({
         p.gstPercent !== undefined && p.gstPercent !== null && Number.isFinite(Number(p.gstPercent))
           ? Number(p.gstPercent)
           : 0;
-      const costBase = Number(p.costPrice || 0);
-      const costIncl = costBase * (1 + gstRate / 100);
+      const catalogUnitCost = Number(p.costPrice || 0);
+      const catalogClosingRaw = qtyAsOfEnd * catalogUnitCost;
+
+      // Value remaining inventory using newest-first purchase batches (FIFO: oldest units sold first)
+      const prodBatches = (purchasesByProdToEnd.get(p.id) || []).slice().sort((a, b) => {
+        const dA = extractDatePart(a.purchaseDate) || String(a.purchaseDate || '');
+        const dB = extractDatePart(b.purchaseDate) || String(b.purchaseDate || '');
+        if (dA !== dB) return dA.localeCompare(dB);
+        return String(a.id || '').localeCompare(String(b.id || ''));
+      });
+
+      let remQty = qtyAsOfEnd;
+      let batchClosingRaw = 0;
+      for (let idx = prodBatches.length - 1; idx >= 0 && remQty > 1e-6; idx--) {
+        const tx = prodBatches[idx];
+        const batchQty = Math.max(0, Number(tx.addedQuantity || 0));
+        if (batchQty <= 0) continue;
+        const batchBase = getPurchaseBaseAmount(tx);
+        const take = Math.min(remQty, batchQty);
+        batchClosingRaw +=
+          take >= batchQty - 1e-6 ? batchBase : take * (batchBase / batchQty);
+        remQty -= take;
+      }
+      if (remQty > 1e-6) {
+        batchClosingRaw += remQty * catalogUnitCost;
+      }
+
+      const batchClosingVal = r2(batchClosingRaw);
+      const catalogClosingVal = r2(catalogClosingRaw);
 
       totalClosingUnits += qtyAsOfEnd;
-      closingStockBase += qtyAsOfEnd * costBase;
-      closingStockInclGst += qtyAsOfEnd * costIncl;
+      closingStockBase += batchClosingRaw;
+      catalogClosingStockBase += catalogClosingRaw;
+      closingStockInclGst += batchClosingRaw * (1 + gstRate / 100);
+
+      const pPurch = periodPurchBaseByProd.get(p.id);
+      const pSold = periodCogsByProd.get(p.id);
+      const purchasedBase = r2(pPurch?.base || 0);
+      const soldCogsBase = r2(pSold?.cost || 0);
+      const valuationDiff = r2(batchClosingVal - catalogClosingVal);
+      const impliedGap = r2(batchClosingVal + soldCogsBase - purchasedBase);
+
+      if (Math.abs(valuationDiff) > 0.005 || Math.abs(impliedGap) > 0.005) {
+        stockReconRows.push({
+          productId: p.id,
+          name: p.name,
+          unit: p.unit || 'Unit',
+          qtyAsOfEnd: Number(qtyAsOfEnd.toFixed(3)),
+          catalogCostPrice: catalogUnitCost,
+          catalogClosingBase: catalogClosingVal,
+          batchClosingBase: batchClosingVal,
+          valuationDiff,
+          purchasedQty: Number((pPurch?.qty || 0).toFixed(3)),
+          purchasedBase,
+          soldQty: Number((pSold?.qty || 0).toFixed(3)),
+          soldCogsBase,
+          impliedGap,
+        });
+      }
     });
 
+    // Include any historical product IDs present in purchases/sales but removed from catalog
+    const extraProdIds = new Set<number>([
+      ...periodPurchBaseByProd.keys(),
+      ...periodCogsByProd.keys(),
+    ]);
+    extraProdIds.forEach((pid) => {
+      if (seenProdIds.has(pid)) return;
+      const pPurch = periodPurchBaseByProd.get(pid);
+      const pSold = periodCogsByProd.get(pid);
+      const purchasedBase = r2(pPurch?.base || 0);
+      const soldCogsBase = r2(pSold?.cost || 0);
+      const impliedGap = r2(soldCogsBase - purchasedBase);
+      if (Math.abs(impliedGap) > 0.005) {
+        stockReconRows.push({
+          productId: pid,
+          name: pPurch?.name || pSold?.name || `Archived Product #${pid}`,
+          unit: 'Unit',
+          qtyAsOfEnd: 0,
+          catalogCostPrice: 0,
+          catalogClosingBase: 0,
+          batchClosingBase: 0,
+          valuationDiff: 0,
+          purchasedQty: Number((pPurch?.qty || 0).toFixed(3)),
+          purchasedBase,
+          soldQty: Number((pSold?.qty || 0).toFixed(3)),
+          soldCogsBase,
+          impliedGap,
+        });
+      }
+    });
+
+    stockReconRows.sort((a, b) => Math.abs(b.impliedGap) - Math.abs(a.impliedGap));
+
     closingStockBase = r2(closingStockBase);
+    catalogClosingStockBase = r2(catalogClosingStockBase);
     closingStockInclGst = r2(closingStockInclGst);
+    const closingValuationDiff = r2(closingStockBase - catalogClosingStockBase);
 
     // 4. STATEMENT 1: TRADING ACCOUNT (Excl. GST)
-    const openingStockBase = r2(closingStockBase + cogsBase - purchaseBase);
+    // Physically, Opening Stock cannot be negative (< 0). If Closing Stock + Recorded COGS < Net Purchases
+    // (due to historical unit-cost edits or manual stock changes), clamp Opening Stock to ₹0.00
+    // so Trading A/c, Balance Sheet & Trial Balance stay cleanly reconciled at ₹0.00 variance.
+    const rawImpliedOpeningStock = r2(closingStockBase + cogsBase - purchaseBase);
+    const openingStockBase = rawImpliedOpeningStock > 0 ? rawImpliedOpeningStock : 0;
+    const stockValuationGap = r2(openingStockBase - rawImpliedOpeningStock);
     const grossProfit = r2(
       salesBaseBeforeDiscount + closingStockBase - (openingStockBase + purchaseBase)
     );
@@ -1684,7 +1865,12 @@ export const BalanceSheetManager: React.FC<BalanceSheetManagerProps> = ({
       purchaseTotalInclGst,
       // Trading A/c
       openingStockBase,
+      rawImpliedOpeningStock,
+      stockValuationGap,
       closingStockBase,
+      catalogClosingStockBase,
+      closingValuationDiff,
+      stockReconRows,
       closingStockInclGst,
       totalClosingUnits: Number(totalClosingUnits.toFixed(2)),
       grossProfit,
@@ -2703,6 +2889,9 @@ export const BalanceSheetManager: React.FC<BalanceSheetManagerProps> = ({
                         </div>
                         <div className="text-xs text-emerald-700 font-mono-code">
                           Gross Sales Excl. GST (₹{accounts.salesBaseBeforeDiscount.toFixed(2)}) − COGS Excl. GST (₹{accounts.cogsBase.toFixed(2)})
+                          {accounts.stockValuationGap > 0.005
+                            ? ` − Cost/Stock Adj. (₹${accounts.stockValuationGap.toFixed(2)})`
+                            : ''}
                         </div>
                       </div>
                       <div className="font-mono-code tabular-nums font-extrabold text-emerald-700 shrink-0">
@@ -3516,11 +3705,82 @@ export const BalanceSheetManager: React.FC<BalanceSheetManagerProps> = ({
                           ? ` + Op. CGST ITC ₹${accounts.openingCgstItc.toFixed(2)} + Op. SGST ITC ₹${accounts.openingSgstItc.toFixed(2)}`
                           : ''}
                       </div>
+                      {accounts.stockReconRows.length > 0 && (
+                        <button
+                          type="button"
+                          onClick={() => setShowStockRecon((prev) => !prev)}
+                          className="print:hidden mt-1 inline-flex items-center gap-1 text-[11px] font-bold text-indigo-700 hover:text-indigo-900 underline decoration-dotted cursor-pointer"
+                        >
+                          {showStockRecon ? (
+                            <ChevronUp className="w-3.5 h-3.5" />
+                          ) : (
+                            <ChevronDown className="w-3.5 h-3.5" />
+                          )}
+                          {showStockRecon ? 'Hide' : 'View'} Stock Cost Reconciliation ({accounts.stockReconRows.length} {accounts.stockReconRows.length === 1 ? 'item' : 'items'})
+                        </button>
+                      )}
                     </div>
                     <div className="font-mono-code tabular-nums font-bold text-slate-900 shrink-0">
                       ₹{fmt(accounts.openingCapitalFund)}
                     </div>
                   </div>
+                  {showStockRecon && accounts.stockReconRows.length > 0 && (
+                    <div className="print:hidden px-6 py-3 bg-indigo-50/50 border-y border-indigo-100">
+                      <div className="text-[11px] font-extrabold uppercase tracking-wider text-indigo-900 mb-2 flex flex-wrap items-center justify-between gap-2">
+                        <span>Product-Wise Stock Cost Reconciliation (AS-2 FIFO Batch vs Catalog)</span>
+                        {accounts.stockValuationGap > 0.005 && (
+                          <span className="font-mono-code text-indigo-700">
+                            Net Cost/Stock Adj. absorbed in Trading A/c: ₹{fmt(accounts.stockValuationGap)}
+                          </span>
+                        )}
+                      </div>
+                      <div className="overflow-x-auto max-h-60 overflow-y-auto rounded border border-indigo-200 bg-white">
+                        <table className="w-full text-[11px] font-mono-code">
+                          <thead className="bg-slate-50 text-slate-600 border-b border-slate-200 sticky top-0">
+                            <tr>
+                              <th className="text-left px-2.5 py-1.5 font-bold">Product</th>
+                              <th className="text-right px-2 py-1.5 font-bold">Purchased</th>
+                              <th className="text-right px-2 py-1.5 font-bold">Sold COGS</th>
+                              <th className="text-right px-2 py-1.5 font-bold">Batch Stock</th>
+                              <th className="text-right px-2 py-1.5 font-bold">Catalog Stock</th>
+                              <th className="text-right px-2 py-1.5 font-bold">Variance</th>
+                            </tr>
+                          </thead>
+                          <tbody className="divide-y divide-slate-100">
+                            {accounts.stockReconRows.map((row) => (
+                              <tr key={row.productId} className="hover:bg-slate-50/80">
+                                <td className="px-2.5 py-1.5 font-sans font-semibold text-slate-800">
+                                  {row.name}
+                                  <span className="ml-1 text-[10px] font-normal text-slate-500">
+                                    ({row.qtyAsOfEnd} {row.unit})
+                                  </span>
+                                </td>
+                                <td className="px-2 py-1.5 text-right tabular-nums">
+                                  ₹{fmt(row.purchasedBase)}
+                                </td>
+                                <td className="px-2 py-1.5 text-right tabular-nums">
+                                  ₹{fmt(row.soldCogsBase)}
+                                </td>
+                                <td className="px-2 py-1.5 text-right tabular-nums font-bold text-slate-900">
+                                  ₹{fmt(row.batchClosingBase)}
+                                </td>
+                                <td className="px-2 py-1.5 text-right tabular-nums text-slate-500">
+                                  ₹{fmt(row.catalogClosingBase)}
+                                </td>
+                                <td
+                                  className={`px-2 py-1.5 text-right tabular-nums font-bold ${
+                                    row.impliedGap < 0 ? 'text-rose-700' : 'text-emerald-700'
+                                  }`}
+                                >
+                                  {row.impliedGap >= 0 ? '+' : '-'}₹{fmt(Math.abs(row.impliedGap))}
+                                </td>
+                              </tr>
+                            ))}
+                          </tbody>
+                        </table>
+                      </div>
+                    </div>
+                  )}
 
                   {accounts.drawerCashTopUp > 0 && (
                     <div className="px-6 py-3 flex items-center justify-between gap-4 bg-amber-50/40">
@@ -3719,7 +3979,10 @@ export const BalanceSheetManager: React.FC<BalanceSheetManagerProps> = ({
                         Closing Stock-in-Trade (Cost Excl. GST)
                       </div>
                       <div className="text-xs text-slate-500 font-mono-code tabular-nums">
-                        {accounts.totalClosingUnits} units in inventory · Incl. GST value: ₹{accounts.closingStockInclGst.toFixed(2)}
+                        {accounts.totalClosingUnits} units in inventory (AS-2 FIFO batch cost) · Incl. GST value: ₹{accounts.closingStockInclGst.toFixed(2)}
+                        {Math.abs(accounts.closingValuationDiff) > 0.01
+                          ? ` · Catalog rate ref: ₹${fmt(accounts.catalogClosingStockBase)}`
+                          : ''}
                       </div>
                     </div>
                     <div className="font-mono-code tabular-nums font-bold text-slate-900 shrink-0">

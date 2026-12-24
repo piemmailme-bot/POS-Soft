@@ -289,12 +289,12 @@ export const FillExistingProductModal: React.FC<FillExistingProductModalProps> =
   const prevStock = selectedProduct ? Math.max(0, Number(selectedProduct.stock || 0)) : 0;
   const prevCost = selectedProduct ? Math.max(0, Number(selectedProduct.costPrice || 0)) : 0;
   const newStock = Number((prevStock + (qtyNum > 0 ? qtyNum : 0)).toFixed(3));
-  const weightedAvgCost =
-    newStock > 0 && qtyNum > 0
-      ? Number(((prevStock * prevCost + qtyNum * priceNum) / newStock).toFixed(2))
-      : priceNum;
   const unitPurchaseWithGst = Number((priceNum * (1 + gstNum / 100)).toFixed(2));
   const basePurchaseAmount = qtyNum > 0 ? Number((qtyNum * priceNum).toFixed(2)) : 0;
+  const weightedAvgCost =
+    newStock > 0 && qtyNum > 0
+      ? Number(((prevStock * prevCost + basePurchaseAmount) / newStock).toFixed(6))
+      : priceNum;
   const autoGstAmount = qtyNum > 0 ? Number(((basePurchaseAmount * gstNum) / 100).toFixed(2)) : 0;
   const hasManualGstEntered = manualGstInput.trim() !== '';
   const parsedManualGst = hasManualGstEntered ? Number(manualGstInput) : NaN;

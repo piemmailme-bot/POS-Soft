@@ -2347,8 +2347,12 @@ export default function App() {
 
     const previousStock = Number(product.stock || 0);
     const newStock = Number((previousStock + addedQuantity).toFixed(3));
-    const nextCostPrice =
+    const billUnitPurchasePrice =
       options?.purchasePrice !== undefined ? Number(options.purchasePrice) : product.costPrice;
+    const nextCostPrice =
+      options?.weightedAverageCost !== undefined
+        ? Number(options.weightedAverageCost)
+        : billUnitPurchasePrice;
     const nextGstPercent =
       options?.gstPercent !== undefined ? Number(options.gstPercent) : product.gstPercent ?? 0;
     const nextBatch = options?.batchNo || product.batchNo;
@@ -2454,7 +2458,9 @@ export default function App() {
       addedQuantity,
       newStock: authoritativeNewStock,
       purchaseDate: options?.purchaseDate,
-      purchasePrice: updatedProduct.costPrice,
+      purchasePrice: Number.isFinite(billUnitPurchasePrice)
+        ? billUnitPurchasePrice
+        : updatedProduct.costPrice,
       gstPercent: updatedProduct.gstPercent,
       baseAmountOverride: options?.baseAmountOverride,
       isManualGst: options?.isManualGst,

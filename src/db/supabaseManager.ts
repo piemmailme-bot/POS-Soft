@@ -1058,6 +1058,8 @@ let didRunFixShimoPur202609080001Once = false;
 let didRunFixMikozenGstOnce = false;
 let didRunFixPur202606300011Once = false;
 let didRunFixMikozenTotal4800001Once = false;
+let didRunRemovePosDemoProduct001Once = false;
+let didRunRemoveDemoDrawerTopup10500Once = false;
 
 export async function refreshLocalMemoryFromSupabase(options?: { force?: boolean }): Promise<void> {
   if (!supabase || !supabaseStatus.connected) return;
@@ -3469,6 +3471,466 @@ export async function refreshLocalMemoryFromSupabase(options?: { force?: boolean
         } catch (mikozenTotalErr) {
           didRunFixMikozenTotal4800001Once = false;
           console.error('[Supabase Migration Error] fix MIKOZEN ₹48,000.01:', mikozenTotalErr);
+        }
+      }
+
+      // One-time guarded cleanup: remove POS Demo Product 001 (#890100139562) and ALL related
+      // transactions (purchases, sales, Invoice Analytics, return notes, loose packets, audit mirrors)
+      // so Balance Sheet, Inventory, POS, and Final Accounts exclude it cleanly.
+      if (
+        !didRunRemovePosDemoProduct001Once &&
+        !p.error &&
+        Array.isArray(p.data) &&
+        cloudLedger.hadCloudSuccess &&
+        supabase &&
+        supabaseStatus.connected
+      ) {
+        didRunRemovePosDemoProduct001Once = true;
+        try {
+          const MIGRATION_ID = 'mig-remove-pos-demo-product-001-and-tx-2026-12-24';
+          const { data: migCheck, error: migCheckErr } = await supabase
+            .from('audit_logs')
+            .select('id')
+            .eq('id', MIGRATION_ID)
+            .limit(1);
+
+          if (!migCheckErr && (!Array.isArray(migCheck) || migCheck.length === 0)) {
+            const DEMO_NAME = 'pos demo product 001';
+            const DEMO_BARCODE = '890100139562';
+
+            const matchedProducts = memoryStore.products.filter((prod) => {
+              const nm = String(prod.name || '').trim().toLowerCase();
+              const bc = String(prod.barcode || '').trim();
+              return nm === DEMO_NAME || (bc !== '' && bc === DEMO_BARCODE);
+            });
+            const demoProductIds = new Set<number>(
+              matchedProducts.map((prod) => Number(prod.id)).filter((id) => Number.isFinite(id) && id > 0)
+            );
+            const demoBarcodes = new Set<string>([
+              DEMO_BARCODE,
+              ...matchedProducts
+                .map((prod) => String(prod.barcode || '').trim())
+                .filter(Boolean),
+            ]);
+
+            const isDemoRef = (row: any): boolean => {
+              if (!row) return false;
+              const pid = Number(row.productId || 0);
+              const bc = String(row.barcode || '').trim();
+              const nm = String(row.productName || row.name || '').trim().toLowerCase();
+              return (
+                (pid > 0 && demoProductIds.has(pid)) ||
+                (bc !== '' && demoBarcodes.has(bc)) ||
+                nm === DEMO_NAME
+              );
+            };
+
+            let hadError = false;
+            let deletedPurchases = 0;
+            let deletedInvRows = 0;
+            let updatedInvRows = 0;
+            let deletedSaleTx = 0;
+            let deletedReturns = 0;
+            let deletedPackets = 0;
+            let deletedProducts = 0;
+            const affectedInvoiceNos = new Set<string>();
+
+            // 1. Delete matching purchase_transactions + audit mirror rows
+            const { data: ptRows, error: ptErr } = await supabase
+              .from('purchase_transactions')
+              .select('id, productId, barcode, productName')
+              .limit(2000);
+            if (!ptErr && Array.isArray(ptRows)) {
+              const matchedPtIds = ptRows
+                .filter(isDemoRef)
+                .map((r: any) => String(r.id))
+                .filter(Boolean);
+              if (matchedPtIds.length > 0) {
+                const { error: delPtErr } = await supabase
+                  .from('purchase_transactions')
+                  .delete()
+                  .in('id', matchedPtIds);
+                if (delPtErr) {
+                  hadError = true;
+                  console.error('[Supabase Cleanup Error] delete demo purchase_transactions:', delPtErr);
+                } else {
+                  deletedPurchases = matchedPtIds.length;
+                }
+              }
+            }
+
+            // Delete matching PURCHASE_TRANSACTION audit mirrors
+            const { data: ptAuditRows, error: ptAuditErr } = await supabase
+              .from('audit_logs')
+              .select('id, details')
+              .eq('action', 'PURCHASE_TRANSACTION')
+              .limit(1000);
+            if (!ptAuditErr && Array.isArray(ptAuditRows)) {
+              const marker = '[PURCHASE_TX:';
+              const mirrorIdsToDelete: string[] = [];
+              for (const row of ptAuditRows) {
+                const details = String(row.details || '');
+                const start = details.indexOf(marker);
+                if (start === -1) continue;
+                const jsonStart = start + marker.length;
+                const end = details.indexOf('}]', jsonStart);
+                if (end === -1) continue;
+                try {
+                  const obj = JSON.parse(details.slice(jsonStart, end + 1));
+                  if (isDemoRef(obj)) {
+                    mirrorIdsToDelete.push(String(row.id));
+                  }
+                } catch {
+                  // Ignore malformed mirror JSON
+                }
+              }
+              if (mirrorIdsToDelete.length > 0) {
+                await supabase
+                  .from('audit_logs')
+                  .delete()
+                  .in('id', mirrorIdsToDelete)
+                  .then(() => null, () => null);
+                const delMirrorSet = new Set(mirrorIdsToDelete);
+                memoryStore.auditLogs = memoryStore.auditLogs.filter(
+                  (l) => !delMirrorSet.has(String(l.id))
+                );
+              }
+            }
+
+            // 2. Delete/update matching rows in Invoice Analytics
+            const { data: invRows, error: invErr } = await supabase
+              .from('Invoice Analytics')
+              .select('*');
+            if (!invErr && Array.isArray(invRows)) {
+              for (const r of invRows) {
+                if (Array.isArray(r.itemsDetail) && r.itemsDetail.length > 0) {
+                  const keptItems = r.itemsDetail.filter((it: any) => !isDemoRef(it));
+                  if (keptItems.length < r.itemsDetail.length) {
+                    if (r.invoiceNo) affectedInvoiceNos.add(String(r.invoiceNo).trim());
+                    if (keptItems.length === 0) {
+                      deletedInvRows++;
+                      if (r.saleItemId !== undefined && r.saleItemId !== null) {
+                        await supabase.from('Invoice Analytics').delete().eq('saleItemId', r.saleItemId);
+                      } else if (r.id !== undefined && r.id !== null) {
+                        await supabase.from('Invoice Analytics').delete().eq('id', r.id);
+                      } else if (r.invoiceNo) {
+                        await supabase.from('Invoice Analytics').delete().eq('invoiceNo', r.invoiceNo);
+                      }
+                    } else {
+                      updatedInvRows++;
+                      const newTotal = keptItems.reduce((s: number, it: any) => s + Number(it.lineTotal || 0), 0);
+                      const newBase = keptItems.reduce((s: number, it: any) => s + Number(it.baseAmount || 0), 0);
+                      const newGst = keptItems.reduce((s: number, it: any) => s + Number(it.totalGstAmount || 0), 0);
+                      const newCgst = Number((newGst / 2).toFixed(2));
+                      const newSgst = Number((newGst - newCgst).toFixed(2));
+                      const updatePayload = {
+                        itemsDetail: keptItems,
+                        totalProducts: keptItems.length,
+                        productsSummary: keptItems
+                          .map((it: any) => `${it.productName} (${it.quantity} ${it.unitType})`)
+                          .join(', '),
+                        lineTotal: Number(newTotal.toFixed(2)),
+                        baseAmount: Number(newBase.toFixed(2)),
+                        totalGst: Number(newGst.toFixed(2)),
+                        cgstAmount: newCgst,
+                        sgstAmount: newSgst,
+                      };
+                      if (r.saleItemId !== undefined && r.saleItemId !== null) {
+                        await supabase.from('Invoice Analytics').update(updatePayload).eq('saleItemId', r.saleItemId);
+                      } else if (r.id !== undefined && r.id !== null) {
+                        await supabase.from('Invoice Analytics').update(updatePayload).eq('id', r.id);
+                      } else if (r.invoiceNo) {
+                        await supabase.from('Invoice Analytics').update(updatePayload).eq('invoiceNo', r.invoiceNo);
+                      }
+                    }
+                  }
+                } else if (isDemoRef(r)) {
+                  if (r.invoiceNo) affectedInvoiceNos.add(String(r.invoiceNo).trim());
+                  deletedInvRows++;
+                  if (r.saleItemId !== undefined && r.saleItemId !== null) {
+                    await supabase.from('Invoice Analytics').delete().eq('saleItemId', r.saleItemId);
+                  } else if (r.id !== undefined && r.id !== null) {
+                    await supabase.from('Invoice Analytics').delete().eq('id', r.id);
+                  } else if (r.invoiceNo) {
+                    await supabase.from('Invoice Analytics').delete().eq('invoiceNo', r.invoiceNo);
+                  }
+                }
+              }
+            }
+
+            // 3. Delete matching rows from sale_transactions
+            const { data: stxRows, error: stxErr } = await supabase
+              .from('sale_transactions')
+              .select('*');
+            if (!stxErr && Array.isArray(stxRows)) {
+              const matchedStx = stxRows.filter(isDemoRef);
+              matchedStx.forEach((r: any) => {
+                if (r.invoiceNo) affectedInvoiceNos.add(String(r.invoiceNo).trim());
+              });
+              const stxIds = matchedStx
+                .map((r: any) => r.saleItemId)
+                .filter((id: any) => id !== undefined && id !== null);
+              if (stxIds.length > 0) {
+                deletedSaleTx = stxIds.length;
+                await supabase.from('sale_transactions').delete().in('saleItemId', stxIds);
+              }
+            }
+
+            // 4. Delete matching return_notes (CREDIT_NOTE & DEBIT_NOTE)
+            const matchedReturns = memoryStore.returnNotes.filter(isDemoRef);
+            if (matchedReturns.length > 0) {
+              const rnIds = matchedReturns.map((rn) => rn.id);
+              const rnAuditIds = rnIds.map((id) => `audit-${id}`);
+              await supabase.from('return_notes').delete().in('id', rnIds).then(() => null, () => null);
+              await supabase.from('audit_logs').delete().in('id', rnAuditIds).then(() => null, () => null);
+              const rnIdSet = new Set(rnIds);
+              const rnAuditIdSet = new Set(rnAuditIds);
+              memoryStore.returnNotes = memoryStore.returnNotes.filter((rn) => !rnIdSet.has(rn.id));
+              memoryStore.auditLogs = memoryStore.auditLogs.filter((l) => !rnAuditIdSet.has(String(l.id)));
+              deletedReturns = rnIds.length;
+            }
+
+            // 5. Delete matching loose_packets
+            const { data: lpRows, error: lpErr } = await supabase
+              .from('loose_packets')
+              .select('id, productId, productName');
+            if (!lpErr && Array.isArray(lpRows)) {
+              const lpIds = lpRows
+                .filter(isDemoRef)
+                .map((r: any) => String(r.id))
+                .filter(Boolean);
+              if (lpIds.length > 0) {
+                await supabase.from('loose_packets').delete().in('id', lpIds).then(() => null, () => null);
+                const lpIdSet = new Set(lpIds);
+                memoryStore.loosePackets = memoryStore.loosePackets.filter((lp) => !lpIdSet.has(String(lp.id)));
+                deletedPackets = lpIds.length;
+              }
+            }
+
+            // 6. Clean up fully-deleted invoice audit logs
+            memoryStore.ledger.filter(isDemoRef).forEach((it) => {
+              if (it.invoiceNo) affectedInvoiceNos.add(String(it.invoiceNo).trim());
+            });
+            memoryStore.ledger = memoryStore.ledger.filter((it) => !isDemoRef(it));
+            const remainingInvoiceNos = new Set<string>(
+              memoryStore.ledger.map((it) => String(it.invoiceNo || '').trim()).filter(Boolean)
+            );
+            const fullyDeletedInvoices = Array.from(affectedInvoiceNos).filter(
+              (inv) => !remainingInvoiceNos.has(inv)
+            );
+            if (fullyDeletedInvoices.length > 0) {
+              const { data: saleAuditRows } = await supabase
+                .from('audit_logs')
+                .select('id, action, details')
+                .in('action', ['SALE_COMPLETED', 'INVOICE_DISCOUNT_SYNC'])
+                .limit(1000);
+              if (Array.isArray(saleAuditRows)) {
+                const auditIdsToDelete = saleAuditRows
+                  .filter((row: any) => {
+                    const det = String(row.details || '');
+                    return fullyDeletedInvoices.some((inv) => det.includes(inv));
+                  })
+                  .map((row: any) => String(row.id));
+                if (auditIdsToDelete.length > 0) {
+                  await supabase.from('audit_logs').delete().in('id', auditIdsToDelete).then(() => null, () => null);
+                  const delSet = new Set(auditIdsToDelete);
+                  memoryStore.auditLogs = memoryStore.auditLogs.filter((l) => !delSet.has(String(l.id)));
+                }
+              }
+            }
+
+            // 7. Delete POS Demo Product 001 from products table
+            if (demoProductIds.size > 0) {
+              const pidArr = Array.from(demoProductIds);
+              const { error: delProdErr } = await supabase
+                .from('products')
+                .delete()
+                .in('id', pidArr);
+              if (delProdErr) {
+                hadError = true;
+                console.error('[Supabase Cleanup Error] delete POS Demo Product 001:', delProdErr);
+              } else {
+                deletedProducts = pidArr.length;
+              }
+            }
+
+            // 8. Sync in-memory products & purchases immediately
+            memoryStore.products = memoryStore.products.filter((prod) => !isDemoRef(prod));
+            memoryStore.purchaseTransactions = memoryStore.purchaseTransactions.filter(
+              (tx) => !isDemoRef(tx)
+            );
+
+            if (!hadError) {
+              const summary = `Removed POS Demo Product 001 (${deletedProducts} product, ${deletedPurchases} purchases, ${deletedInvRows} invoice rows deleted / ${updatedInvRows} updated, ${deletedSaleTx} sale tx, ${deletedReturns} return notes, ${deletedPackets} loose packets).`;
+              const auditEntry: AdminAuditLog = {
+                id: MIGRATION_ID,
+                timestamp: getIstDateTimeStr(),
+                action: 'DEMO_PRODUCT_REMOVED',
+                performedBy: 'SYSTEM ADMIN',
+                details: summary,
+              };
+              await supabase.from('audit_logs').upsert([auditEntry]).then(() => null, () => null);
+              memoryStore.auditLogs = [auditEntry, ...memoryStore.auditLogs];
+              saveStoreToDisk();
+              console.log(`[Supabase Cleanup] ${summary}`);
+            } else {
+              didRunRemovePosDemoProduct001Once = false;
+            }
+          }
+        } catch (removeDemoErr) {
+          didRunRemovePosDemoProduct001Once = false;
+          console.error('[Supabase Migration Error] remove POS Demo Product 001:', removeDemoErr);
+        }
+      }
+
+      // One-time guarded cleanup: remove the ₹10,500.00 Extra Cash Added to Drawer (Float Top-Up)
+      // voucher created during POS Demo Product 001 purchase so Cash in Hand & Balance Sheet update cleanly.
+      if (
+        !didRunRemoveDemoDrawerTopup10500Once &&
+        !p.error &&
+        Array.isArray(p.data) &&
+        supabase &&
+        supabaseStatus.connected
+      ) {
+        didRunRemoveDemoDrawerTopup10500Once = true;
+        try {
+          const MIGRATION_ID = 'mig-remove-demo-drawer-topup-10500-2026-12-24';
+          const { data: migCheck, error: migCheckErr } = await supabase
+            .from('audit_logs')
+            .select('id')
+            .eq('id', MIGRATION_ID)
+            .limit(1);
+
+          if (!migCheckErr && (!Array.isArray(migCheck) || migCheck.length === 0)) {
+            const isTargetTopUp = (v: any): boolean => {
+              if (!v) return false;
+              const vType = String(v.voucherType || '').trim().toUpperCase();
+              const vNo = String(v.voucherNo || '').trim().toUpperCase();
+              const head = String(v.ledgerHead || '').trim();
+              const isTopUp =
+                vType === 'DRAWER_TOPUP' ||
+                vNo.startsWith('DRW-') ||
+                /extra cash added to drawer/i.test(head);
+              if (!isTopUp) return false;
+              const amt = Number(v.amount || 0);
+              const text = `${v.narration || ''} ${v.payeeOrPayer || ''}`.toLowerCase();
+              return Math.abs(amt - 10500) < 0.01 || text.includes('pos demo product 001');
+            };
+
+            let hadError = false;
+            const deletedIds = new Set<string>();
+            const auditIdsToDelete = new Set<string>();
+
+            // 1. Delete matching rows from account_vouchers table
+            const { data: vchRows, error: vchErr } = await supabase
+              .from('account_vouchers')
+              .select('*')
+              .limit(1000);
+
+            if (!vchErr && Array.isArray(vchRows)) {
+              const matched = vchRows.filter(isTargetTopUp);
+              if (matched.length > 0) {
+                const ids = matched.map((r: any) => String(r.id)).filter(Boolean);
+                const { error: delErr } = await supabase
+                  .from('account_vouchers')
+                  .delete()
+                  .in('id', ids);
+                if (delErr) {
+                  hadError = true;
+                  console.error('[Supabase Cleanup Error] delete demo DRAWER_TOPUP voucher:', delErr);
+                } else {
+                  ids.forEach((id) => {
+                    deletedIds.add(id);
+                    auditIdsToDelete.add(`audit-${id}`);
+                    auditIdsToDelete.add(`audit-vch-${id}`);
+                  });
+                }
+              }
+            }
+
+            // 2. Also remove any ACCOUNT_LEDGER_VOUCHER mirror logs / DRAWER_TOPUP logs in audit_logs
+            const { data: auditRows, error: auditErr } = await supabase
+              .from('audit_logs')
+              .select('id, action, details')
+              .in('action', ['ACCOUNT_LEDGER_VOUCHER', 'DRAWER_TOPUP'])
+              .limit(1000);
+
+            if (!auditErr && Array.isArray(auditRows)) {
+              const marker = '[ACCOUNT_VOUCHER_TX:';
+              for (const row of auditRows) {
+                const aid = String(row.id);
+                const details = String(row.details || '');
+                const start = details.indexOf(marker);
+                if (start !== -1) {
+                  const jsonStart = start + marker.length;
+                  const end = details.indexOf('}]', jsonStart);
+                  if (end !== -1) {
+                    try {
+                      const obj = JSON.parse(details.slice(jsonStart, end + 1));
+                      if (isTargetTopUp(obj)) {
+                        auditIdsToDelete.add(aid);
+                        if (obj?.id) {
+                          const oid = String(obj.id);
+                          deletedIds.add(oid);
+                          auditIdsToDelete.add(`audit-${oid}`);
+                          auditIdsToDelete.add(`audit-vch-${oid}`);
+                        }
+                      }
+                    } catch {
+                      // Ignore malformed JSON
+                    }
+                  }
+                } else if (
+                  String(row.action || '') === 'DRAWER_TOPUP' &&
+                  (details.includes('10500.00') || details.toLowerCase().includes('pos demo product 001'))
+                ) {
+                  auditIdsToDelete.add(aid);
+                }
+              }
+            }
+
+            // Check in-memory vouchers too
+            memoryStore.accountVouchers.filter(isTargetTopUp).forEach((v) => {
+              deletedIds.add(String(v.id));
+              auditIdsToDelete.add(`audit-${v.id}`);
+              auditIdsToDelete.add(`audit-vch-${v.id}`);
+            });
+
+            if (auditIdsToDelete.size > 0) {
+              await supabase
+                .from('audit_logs')
+                .delete()
+                .in('id', Array.from(auditIdsToDelete))
+                .then(() => null, () => null);
+            }
+
+            memoryStore.accountVouchers = memoryStore.accountVouchers.filter(
+              (v) => !deletedIds.has(String(v.id)) && !isTargetTopUp(v)
+            );
+            memoryStore.auditLogs = memoryStore.auditLogs.filter(
+              (l) => !auditIdsToDelete.has(String(l.id))
+            );
+
+            if (!hadError) {
+              const summary = `Removed ₹10,500.00 Extra Cash Added to Drawer (Float Top-Up) voucher(s) linked to POS Demo Product 001 (${deletedIds.size} voucher(s), ${auditIdsToDelete.size} audit log(s)).`;
+              const auditEntry: AdminAuditLog = {
+                id: MIGRATION_ID,
+                timestamp: getIstDateTimeStr(),
+                action: 'DEMO_DRAWER_TOPUP_REMOVED',
+                performedBy: 'SYSTEM ADMIN',
+                details: summary,
+              };
+              await supabase.from('audit_logs').upsert([auditEntry]).then(() => null, () => null);
+              memoryStore.auditLogs = [auditEntry, ...memoryStore.auditLogs];
+              saveStoreToDisk();
+              console.log(`[Supabase Cleanup] ${summary}`);
+            } else {
+              didRunRemoveDemoDrawerTopup10500Once = false;
+            }
+          }
+        } catch (topUpErr) {
+          didRunRemoveDemoDrawerTopup10500Once = false;
+          console.error('[Supabase Migration Error] remove demo DRAWER_TOPUP ₹10,500:', topUpErr);
         }
       }
 
