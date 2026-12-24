@@ -13,7 +13,8 @@ import {
   Clock,
   CheckCircle2,
   Scale,
-  Tag
+  Tag,
+  Printer
 } from 'lucide-react';
 import { SaleTransactionItem, CashierUser, CompleteInvoice } from '../types';
 import { getIstDateStr, getIstDateOffsetStr } from '../utils/dateUtils';
@@ -247,6 +248,260 @@ export const DayCashierSummary: React.FC<DayCashierSummaryProps> = ({
 
   const handleExport = () => {
     exportLedgerToCsv(ledger, societyName);
+  };
+
+  const getActiveDateFilterLabel = () => {
+    if (selectedDateFilter === 'ALL') {
+      return ledgerDateStart || ledgerDateEnd
+        ? `Range: ${ledgerDateStart || 'Earliest'} to ${ledgerDateEnd || 'Latest'}`
+        : 'All Transactions (Full History)';
+    }
+    if (selectedDateFilter === 'DATE_RANGE') {
+      return `Date Range: ${ledgerDateStart || 'Earliest'} to ${ledgerDateEnd || 'Latest'}`;
+    }
+    if (selectedDateFilter === 'TODAY' || selectedDateFilter === currentDate) {
+      return `Today (${currentDate})`;
+    }
+    if (selectedDateFilter === 'YESTERDAY') {
+      return `Yesterday (${yesterdayStr})`;
+    }
+    if (selectedDateFilter === 'LAST_7_DAYS') {
+      return 'Last 7 Days';
+    }
+    if (selectedDateFilter === 'THIS_MONTH') {
+      return `This Month (${thisMonthStr})`;
+    }
+    return `Date: ${selectedDateFilter}`;
+  };
+
+  const escapeHtml = (val: unknown): string =>
+    String(val ?? '')
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;')
+      .replace(/'/g, '&#39;');
+
+  const handlePrintLedger = () => {
+    if (filteredLedger.length === 0) return;
+
+    document.querySelectorAll('.print-container').forEach((node) => node.remove());
+    const existingStyle = document.getElementById('dynamic-print-page-style');
+    if (existingStyle) existingStyle.remove();
+
+    const pageStyle = document.createElement('style');
+    pageStyle.id = 'dynamic-print-page-style';
+    pageStyle.textContent = `
+      @media print {
+        @page { size: A4 landscape; margin: 10mm; }
+        html, body { background: #ffffff !important; color: #000000 !important; margin: 0 !important; padding: 0 !important; }
+        .print-container {
+          position: absolute !important;
+          top: 0 !important;
+          left: 0 !important;
+          width: 100% !important;
+          padding: 0 !important;
+          margin: 0 !important;
+          background: #ffffff !important;
+          color: #000000 !important;
+        }
+        .print-container * {
+          color: #000000 !important;
+          background: transparent !important;
+          box-shadow: none !important;
+          text-shadow: none !important;
+          -webkit-print-color-adjust: exact !important;
+          print-color-adjust: exact !important;
+        }
+        .ledger-print-sheet {
+          font-family: Arial, Helvetica, 'Liberation Sans', sans-serif !important;
+          width: 100% !important;
+          font-size: 11px !important;
+          line-height: 1.3 !important;
+        }
+        .ledger-print-sheet table {
+          width: 100% !important;
+          border-collapse: collapse !important;
+          margin-top: 10px !important;
+        }
+        .ledger-print-sheet th,
+        .ledger-print-sheet td {
+          border: 1px solid #000000 !important;
+          padding: 5px 6px !important;
+          text-align: left !important;
+          vertical-align: top !important;
+        }
+        .ledger-print-sheet th {
+          font-weight: 800 !important;
+          font-size: 10px !important;
+          text-transform: uppercase !important;
+          border-bottom: 2px solid #000000 !important;
+        }
+        .ledger-print-sheet td.num,
+        .ledger-print-sheet th.num {
+          text-align: right !important;
+          white-space: nowrap !important;
+          font-variant-numeric: tabular-nums !important;
+        }
+        .ledger-print-sheet td.center,
+        .ledger-print-sheet th.center {
+          text-align: center !important;
+          white-space: nowrap !important;
+        }
+        .ledger-print-sheet tr {
+          page-break-inside: avoid !important;
+        }
+        .ledger-print-sheet tfoot td {
+          font-weight: 800 !important;
+          border-top: 2px solid #000000 !important;
+        }
+      }
+    `;
+    document.head.appendChild(pageStyle);
+
+    const totalAmt = filteredLedger.reduce((sum, r) => sum + Number(r.lineTotal || 0), 0);
+    const totalCash = filteredLedger
+      .filter((r) => (r.paymentMode || '').toUpperCase() === 'CASH')
+      .reduce((sum, r) => sum + Number(r.lineTotal || 0), 0);
+    const totalUpi = filteredLedger
+      .filter((r) => (r.paymentMode || '').toUpperCase() === 'UPI')
+      .reduce((sum, r) => sum + Number(r.lineTotal || 0), 0);
+    const totalDiscount = filteredLedger.reduce((sum, r) => sum + Number(r.memberDiscount || 0), 0);
+    const uniqueInvoices = new Set(filteredLedger.map((r) => r.invoiceNo || '')).size;
+
+    const filterParts = [
+      `Date: ${getActiveDateFilterLabel()}`,
+      selectedCashierFilter !== 'ALL' ? `Cashier: ${selectedCashierFilter}` : 'Cashier: All',
+      barcodeFilter === 'WITH_BARCODE'
+        ? 'Method: With Barcode'
+        : barcodeFilter === 'WITHOUT_BARCODE'
+        ? 'Method: Loose (No Barcode)'
+        : 'Method: All',
+      searchQuery.trim() ? `Search: "${searchQuery.trim()}"` : '',
+    ]
+      .filter(Boolean)
+      .join('  |  ');
+
+    const printedAt = new Date().toLocaleString('en-IN', {
+      timeZone: 'Asia/Kolkata',
+      day: '2-digit',
+      month: '2-digit',
+      year: 'numeric',
+      hour: '2-digit',
+      minute: '2-digit',
+    });
+
+    const rowsHtml = filteredLedger
+      .map((row, idx) => {
+        const isLoose =
+          row.barcodeMode === 'WITHOUT_BARCODE' ||
+          row.barcode === 'WITHOUT_BARCODE' ||
+          row.saleType === 'DIRECT_LOOSE';
+        const formattedQty =
+          row.quantity % 1 === 0 ? String(row.quantity) : Number(row.quantity).toFixed(3);
+        const discHtml =
+          Number(row.memberDiscount || 0) > 0
+            ? `<div style="font-size:9px;font-weight:700;">Disc: -&#8377;${Number(
+                row.memberDiscount
+              ).toFixed(2)}</div>`
+            : '';
+        return `
+          <tr>
+            <td class="center">${idx + 1}</td>
+            <td style="font-weight:700;white-space:nowrap;">${escapeHtml(row.invoiceNo)}</td>
+            <td style="white-space:nowrap;">${escapeHtml(row.saleDate)}</td>
+            <td>${escapeHtml(row.cashierName || 'Subrata Roy')}</td>
+            <td>${escapeHtml(row.customerName || 'Walk-in Customer')}</td>
+            <td class="center" style="font-weight:700;">${escapeHtml(row.paymentMode)}</td>
+            <td style="font-weight:700;">${escapeHtml(row.productName)}</td>
+            <td class="center">${isLoose ? 'Loose (No Barcode)' : 'With Barcode'}</td>
+            <td class="num">${escapeHtml(formattedQty)} / ${escapeHtml(row.unitType || 'KG')}</td>
+            <td class="num" style="font-weight:700;">&#8377;${Number(row.lineTotal || 0).toFixed(2)}${discHtml}</td>
+          </tr>
+        `;
+      })
+      .join('');
+
+    const container = document.createElement('div');
+    container.className = 'print-container';
+    container.innerHTML = `
+      <div class="ledger-print-sheet">
+        <div style="text-align:center;border-bottom:2px solid #000000;padding-bottom:6px;margin-bottom:8px;">
+          <div style="font-size:16px;font-weight:800;text-transform:uppercase;letter-spacing:0.5px;">${escapeHtml(
+            societyName
+          )}</div>
+          <div style="font-size:12px;font-weight:700;margin-top:2px;">DETAILED TRANSACTION LEDGER</div>
+          <div style="font-size:10px;margin-top:3px;">${escapeHtml(filterParts)}</div>
+          <div style="font-size:9.5px;margin-top:2px;">Printed on: ${escapeHtml(
+            printedAt
+          )}  |  Records: ${filteredLedger.length}  |  Invoices: ${uniqueInvoices}</div>
+        </div>
+        <div style="display:flex;justify-content:space-between;font-size:11px;font-weight:700;border:1px solid #000000;padding:5px 8px;margin-bottom:6px;">
+          <span>Total Cash: &#8377;${totalCash.toLocaleString('en-IN', {
+            minimumFractionDigits: 2,
+            maximumFractionDigits: 2,
+          })}</span>
+          <span>Total UPI: &#8377;${totalUpi.toLocaleString('en-IN', {
+            minimumFractionDigits: 2,
+            maximumFractionDigits: 2,
+          })}</span>
+          ${
+            totalDiscount > 0
+              ? `<span>Total Discount: -&#8377;${totalDiscount.toLocaleString('en-IN', {
+                  minimumFractionDigits: 2,
+                  maximumFractionDigits: 2,
+                })}</span>`
+              : ''
+          }
+          <span>Grand Total: &#8377;${totalAmt.toLocaleString('en-IN', {
+            minimumFractionDigits: 2,
+            maximumFractionDigits: 2,
+          })}</span>
+        </div>
+        <table>
+          <thead>
+            <tr>
+              <th class="center">#</th>
+              <th>Invoice No</th>
+              <th>Date / Time</th>
+              <th>Cashier</th>
+              <th>Customer / Member</th>
+              <th class="center">Mode</th>
+              <th>Product Name</th>
+              <th class="center">Method</th>
+              <th class="num">Qty / Unit</th>
+              <th class="num">Total</th>
+            </tr>
+          </thead>
+          <tbody>${rowsHtml}</tbody>
+          <tfoot>
+            <tr>
+              <td colspan="9" class="num">TOTAL (${filteredLedger.length} ${
+      filteredLedger.length === 1 ? 'RECORD' : 'RECORDS'
+    })</td>
+              <td class="num">&#8377;${totalAmt.toLocaleString('en-IN', {
+                minimumFractionDigits: 2,
+                maximumFractionDigits: 2,
+              })}</td>
+            </tr>
+          </tfoot>
+        </table>
+      </div>
+    `;
+    document.body.appendChild(container);
+
+    let cleaned = false;
+    const cleanup = () => {
+      if (cleaned) return;
+      cleaned = true;
+      window.removeEventListener('afterprint', cleanup);
+      if (container.parentNode) container.parentNode.removeChild(container);
+      if (pageStyle.parentNode) pageStyle.parentNode.removeChild(pageStyle);
+    };
+
+    window.addEventListener('afterprint', cleanup);
+    window.print();
+    window.setTimeout(cleanup, 1500);
   };
 
   const handleInspectInvoice = (invoiceNo: string) => {
@@ -643,8 +898,19 @@ export const DayCashierSummary: React.FC<DayCashierSummaryProps> = ({
 
           <div className="flex items-center gap-2 shrink-0">
             <button
+              type="button"
+              onClick={handlePrintLedger}
+              disabled={filteredLedger.length === 0}
+              className="px-3 py-1.5 bg-slate-900 hover:bg-slate-800 disabled:opacity-45 disabled:cursor-not-allowed text-white rounded-lg text-xs font-bold flex items-center gap-1.5 shadow-sm transition-all cursor-pointer"
+              title="Print currently filtered transactions as an A4 ledger report"
+            >
+              <Printer className="w-3.5 h-3.5 text-emerald-300" />
+              <span>Print ({filteredLedger.length})</span>
+            </button>
+
+            <button
               onClick={() => exportLedgerToCsv(filteredLedger, `${societyName}_Transactions`)}
-              className="px-3 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg text-xs font-bold flex items-center gap-1.5 shadow-sm transition-all"
+              className="px-3 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg text-xs font-bold flex items-center gap-1.5 shadow-sm transition-all cursor-pointer"
               title="Download currently filtered transactions as CSV spreadsheet"
             >
               <Download className="w-3.5 h-3.5" />
@@ -654,7 +920,7 @@ export const DayCashierSummary: React.FC<DayCashierSummaryProps> = ({
             {(selectedDateFilter !== 'ALL' || selectedCashierFilter !== 'ALL' || ledgerDateStart || ledgerDateEnd || searchQuery) && (
               <button
                 onClick={handleClearFilters}
-                className="px-2.5 py-1.5 bg-slate-200 hover:bg-slate-300 text-slate-800 rounded-lg text-xs font-bold transition-colors"
+                className="px-2.5 py-1.5 bg-slate-200 hover:bg-slate-300 text-slate-800 rounded-lg text-xs font-bold transition-colors cursor-pointer"
                 title="Reset all filters to All Transactions"
               >
                 Reset Filters
