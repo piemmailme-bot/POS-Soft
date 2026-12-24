@@ -127,6 +127,56 @@
     background: white !important;
     color: black !important;
   }
+  .print-container .thermal-receipt-print,
+  .print-container .thermal-receipt-print * {
+    color: #000000 !important;
+    background-color: transparent !important;
+    background-image: none !important;
+    border-color: #000000 !important;
+    box-shadow: none !important;
+    text-shadow: none !important;
+    opacity: 1 !important;
+    -webkit-print-color-adjust: exact !important;
+    print-color-adjust: exact !important;
+    text-rendering: geometricPrecision !important;
+  }
+  .print-container .thermal-receipt-print {
+    background-color: #ffffff !important;
+    font-family: Arial, Helvetica, 'Liberation Sans', sans-serif !important;
+    font-size: 11.5px !important;
+    line-height: 1.32 !important;
+    font-weight: 600 !important;
+    border-radius: 0 !important;
+    border: none !important;
+    padding: 0 !important;
+  }
+  .print-container .thermal-receipt-print .receipt-divider {
+    border-bottom: 1.5px dashed #000000 !important;
+  }
+  .print-container .thermal-receipt-print .receipt-banner {
+    background-color: #ffffff !important;
+    border-top: 1.5px solid #000000 !important;
+    border-bottom: 1.5px solid #000000 !important;
+  }
+  .print-container .thermal-receipt-print .receipt-subtext {
+    font-size: 10.5px !important;
+    font-weight: 600 !important;
+  }
+  .print-container .thermal-receipt-print .receipt-total {
+    border-top: 2px solid #000000 !important;
+    font-size: 13.5px !important;
+    font-weight: 800 !important;
+  }
+  .print-container .thermal-receipt-print img.receipt-qr {
+    background-color: #ffffff !important;
+    image-rendering: -moz-crisp-edges !important;
+    image-rendering: pixelated !important;
+    image-rendering: crisp-edges !important;
+    width: 116px !important;
+    height: 116px !important;
+    border: 1.5px solid #000000 !important;
+    padding: 3px !important;
+  }
   body {
     background: white !important;
     color: black !important;

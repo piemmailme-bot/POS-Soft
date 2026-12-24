@@ -1048,6 +1048,9 @@ let lastCloudRefreshAt = 0;
 let didRunLegacyCleanupOnce = false;
 let didRunExpiryClearMigrationOnce = false;
 let didRunDemoStockReconcileOnce = false;
+let didRunZeroFastSafayaGlyphosateOnce = false;
+let didRunDeleteDemoSalesOnce = false;
+let didRunShimoPurchaseAdjustOnce = false;
 
 export async function refreshLocalMemoryFromSupabase(options?: { force?: boolean }): Promise<void> {
   if (!supabase || !supabaseStatus.connected) return;
@@ -1322,6 +1325,750 @@ export async function refreshLocalMemoryFromSupabase(options?: { force?: boolean
           }
         } catch (recErr) {
           console.error('[Supabase Migration Error] reconcile demo product stock:', recErr);
+        }
+      }
+
+      // One-time guarded adjustment: set stock = 0 for FAST, SAFAYA, GLYPHOSATE
+      // and deduct their associated purchase/inventory amounts cleanly from the Balance Sheet
+      if (
+        !didRunZeroFastSafayaGlyphosateOnce &&
+        !p.error &&
+        Array.isArray(p.data) &&
+        supabase &&
+        supabaseStatus.connected
+      ) {
+        didRunZeroFastSafayaGlyphosateOnce = true;
+        try {
+          const MIGRATION_ID = 'mig-zero-fast-safaya-glyphosate-2026-12-22';
+          const { data: migCheck, error: migCheckErr } = await supabase
+            .from('audit_logs')
+            .select('id')
+            .eq('id', MIGRATION_ID)
+            .limit(1);
+          if (!migCheckErr && (!Array.isArray(migCheck) || migCheck.length === 0)) {
+            const targetNameRegex = /(?:^|[\s\-_/.,(])(fast|safaya|glyphosate)(?:$|[\s\-_/.,()\d%])/i;
+            const matchedProducts = memoryStore.products.filter((prod) =>
+              targetNameRegex.test(String(prod.name || '').trim())
+            );
+
+            if (matchedProducts.length > 0) {
+              const r2 = (n: number) => Math.round((Number(n || 0) + Number.EPSILON) * 100) / 100;
+
+              const { data: purchaseAuditRows } = await supabase
+                .from('audit_logs')
+                .select('id, details')
+                .eq('action', 'PURCHASE_TRANSACTION')
+                .limit(1000);
+
+              const auditMirrorRowsByTxId = new Map<string, string[]>();
+              if (Array.isArray(purchaseAuditRows)) {
+                for (const row of purchaseAuditRows) {
+                  const parsed = parsePurchaseTxFromAuditDetails(row.details);
+                  if (parsed?.id) {
+                    const list = auditMirrorRowsByTxId.get(parsed.id) || [];
+                    list.push(String(row.id));
+                    auditMirrorRowsByTxId.set(parsed.id, list);
+                  }
+                }
+              }
+
+              const deletedTxIds = new Set<string>();
+              const deletedAuditIds = new Set<string>();
+              const updatedTxById = new Map<string, PurchaseTransaction>();
+              const summaryParts: string[] = [];
+              let totalInventoryDeducted = 0;
+              let totalPurchaseDeducted = 0;
+
+              for (const prod of matchedProducts) {
+                const pid = Number(prod.id);
+                const pBarcode = String(prod.barcode || '').trim();
+                const oldStock = Number(prod.stock || 0);
+                const unitCost = Number(prod.costPrice || 0);
+                const stockValueDeducted = r2(Math.max(0, oldStock) * unitCost);
+                totalInventoryDeducted = r2(totalInventoryDeducted + stockValueDeducted);
+
+                if (oldStock !== 0) {
+                  const { error: stockErr } = await supabase
+                    .from('products')
+                    .update({ stock: 0 })
+                    .eq('id', pid);
+                  if (!stockErr) {
+                    memoryStore.products = memoryStore.products.map((item) =>
+                      Number(item.id) === pid ? { ...item, stock: 0 } : item
+                    );
+                  } else {
+                    console.error(
+                      `[Supabase Repair Error] failed zeroing stock for "${prod.name}":`,
+                      stockErr
+                    );
+                  }
+                }
+
+                const totalSold = memoryStore.ledger
+                  .filter(
+                    (it) =>
+                      Number(it.productId) === pid ||
+                      (pBarcode && String(it.barcode || '').trim() === pBarcode)
+                  )
+                  .reduce((sum, it) => sum + Number(it.quantity || 0), 0);
+                const creditReturns = memoryStore.returnNotes
+                  .filter((rn) => Number(rn.productId) === pid && rn.noteType === 'CREDIT_NOTE')
+                  .reduce((sum, rn) => sum + Number(rn.quantity || 0), 0);
+                const debitReturns = memoryStore.returnNotes
+                  .filter((rn) => Number(rn.productId) === pid && rn.noteType === 'DEBIT_NOTE')
+                  .reduce((sum, rn) => sum + Number(rn.quantity || 0), 0);
+                const netSoldQty = Math.max(
+                  0,
+                  Number((totalSold - creditReturns + debitReturns).toFixed(3))
+                );
+
+                const prodPurchases = memoryStore.purchaseTransactions
+                  .filter(
+                    (tx) =>
+                      Number(tx.productId) === pid ||
+                      (pBarcode && String(tx.barcode || '').trim() === pBarcode)
+                  )
+                  .sort((a, b) => {
+                    const dateCmp = String(b.purchaseDate || '').localeCompare(
+                      String(a.purchaseDate || '')
+                    );
+                    if (dateCmp !== 0) return dateCmp;
+                    return String(b.id || '').localeCompare(String(a.id || ''));
+                  });
+
+                const totalPurchased = prodPurchases.reduce(
+                  (sum, tx) => sum + Number(tx.addedQuantity || 0),
+                  0
+                );
+                let remainingToDeduct = Math.max(
+                  0,
+                  Number((totalPurchased - netSoldQty).toFixed(3))
+                );
+                let prodPurchaseAmtDeducted = 0;
+
+                for (const tx of prodPurchases) {
+                  if (remainingToDeduct <= 0.0001) break;
+                  const txQty = Number(tx.addedQuantity || 0);
+                  if (txQty <= 0) continue;
+
+                  const txAutoGst = Number(tx.totalGstAmount || 0);
+                  const txEffectiveGst =
+                    tx.isManualGst &&
+                    tx.manualGstPaid !== undefined &&
+                    Number.isFinite(Number(tx.manualGstPaid))
+                      ? Math.max(0, Number(tx.manualGstPaid))
+                      : txAutoGst;
+                  const txBase =
+                    Number(tx.baseAmount || 0) > 0
+                      ? Number(tx.baseAmount || 0)
+                      : Math.max(0, Number(tx.totalAmount || 0) - txAutoGst);
+                  const txTotal = r2(txBase + txEffectiveGst);
+
+                  if (txQty <= remainingToDeduct + 0.0001) {
+                    await supabase
+                      .from('purchase_transactions')
+                      .delete()
+                      .eq('id', tx.id)
+                      .then(() => null, () => null);
+                    deletedTxIds.add(tx.id);
+
+                    const mirrorIds = new Set<string>([
+                      `audit-${tx.id}`,
+                      ...(auditMirrorRowsByTxId.get(tx.id) || []),
+                    ]);
+                    for (const aid of mirrorIds) {
+                      deletedAuditIds.add(aid);
+                    }
+                    if (mirrorIds.size > 0) {
+                      await supabase
+                        .from('audit_logs')
+                        .delete()
+                        .in('id', Array.from(mirrorIds))
+                        .then(() => null, () => null);
+                    }
+
+                    prodPurchaseAmtDeducted = r2(prodPurchaseAmtDeducted + txTotal);
+                    remainingToDeduct = Math.max(0, Number((remainingToDeduct - txQty).toFixed(3)));
+                  } else {
+                    const keepQty = Number((txQty - remainingToDeduct).toFixed(3));
+                    const ratio = keepQty / txQty;
+                    const newBase = r2(txBase * ratio);
+                    const newHalfGst = r2((txAutoGst * ratio) / 2);
+                    const newAutoGst = r2(newHalfGst * 2);
+                    const newTotal = r2(newBase + newAutoGst);
+                    const newManualGst =
+                      tx.isManualGst &&
+                      tx.manualGstPaid !== undefined &&
+                      Number.isFinite(Number(tx.manualGstPaid))
+                        ? r2(Number(tx.manualGstPaid) * ratio)
+                        : undefined;
+                    const newEffectiveGst = newManualGst !== undefined ? newManualGst : newAutoGst;
+                    const newCommission = r2(Number(tx.commissionAmount || 0) * ratio);
+                    const newNetPayable = r2(
+                      Math.max(
+                        0,
+                        r2(newBase + newEffectiveGst) -
+                          ((tx.commissionMode || 'DEDUCT_BILL') === 'DEDUCT_BILL'
+                            ? newCommission
+                            : 0)
+                      )
+                    );
+
+                    const scaledTx: PurchaseTransaction = normalizePurchaseTransaction({
+                      ...tx,
+                      addedQuantity: keepQty,
+                      newStock: Math.max(
+                        0,
+                        Number((Number(tx.previousStock || 0) + keepQty).toFixed(3))
+                      ),
+                      baseAmount: newBase,
+                      cgstAmount: newHalfGst,
+                      sgstAmount: newHalfGst,
+                      totalGstAmount: newAutoGst,
+                      totalAmount: newTotal,
+                      manualGstPaid: newManualGst,
+                      autoGstAmount:
+                        tx.autoGstAmount !== undefined
+                          ? r2(Number(tx.autoGstAmount) * ratio)
+                          : newAutoGst,
+                      commissionAmount: newCommission,
+                      netPayableAmount: newNetPayable,
+                    });
+
+                    await smartUpsertToSupabase('purchase_transactions', [
+                      serializeExtendedPurchaseTxForSupabase(scaledTx),
+                    ]);
+                    updatedTxById.set(scaledTx.id, scaledTx);
+
+                    const mirrorIds = auditMirrorRowsByTxId.get(tx.id) || [];
+                    if (mirrorIds.length > 0) {
+                      const summary = `${scaledTx.purchaseRef} | ${scaledTx.entryType} | +${scaledTx.addedQuantity} ${scaledTx.unit} "${scaledTx.productName}" (Total: ₹${scaledTx.totalAmount.toFixed(2)})`;
+                      for (const aid of mirrorIds) {
+                        await supabase
+                          .from('audit_logs')
+                          .upsert([
+                            {
+                              id: aid,
+                              timestamp: scaledTx.purchaseDate,
+                              action: 'PURCHASE_TRANSACTION',
+                              performedBy: scaledTx.performedBy,
+                              details: `[PURCHASE_TX:${JSON.stringify(scaledTx)}] ${summary}`,
+                            },
+                          ])
+                          .then(() => null, () => null);
+                      }
+                    }
+
+                    const deductedPortion = r2(txTotal - r2(newBase + newEffectiveGst));
+                    prodPurchaseAmtDeducted = r2(prodPurchaseAmtDeducted + deductedPortion);
+                    remainingToDeduct = 0;
+                  }
+                }
+
+                totalPurchaseDeducted = r2(totalPurchaseDeducted + prodPurchaseAmtDeducted);
+                summaryParts.push(
+                  `${prod.name} (Stock: ${oldStock} -> 0, Inv Value: ₹${stockValueDeducted.toFixed(2)}, Purchase Deducted: ₹${prodPurchaseAmtDeducted.toFixed(2)})`
+                );
+              }
+
+              if (deletedTxIds.size > 0 || updatedTxById.size > 0) {
+                memoryStore.purchaseTransactions = memoryStore.purchaseTransactions
+                  .filter((tx) => !deletedTxIds.has(tx.id))
+                  .map((tx) => updatedTxById.get(tx.id) || tx);
+              }
+              if (deletedAuditIds.size > 0) {
+                memoryStore.auditLogs = memoryStore.auditLogs.filter(
+                  (log) => !deletedAuditIds.has(String(log.id))
+                );
+              }
+
+              const auditEntry: AdminAuditLog = {
+                id: MIGRATION_ID,
+                timestamp: getIstDateTimeStr(),
+                action: 'STOCK_ZEROED_BS_ADJUSTED',
+                performedBy: 'SYSTEM ADMIN',
+                details: `Zeroed stock & deducted Balance Sheet amounts for ${matchedProducts.length} product(s): ${summaryParts.join('; ')}. Total Inventory Value Deducted: ₹${totalInventoryDeducted.toFixed(2)}, Purchase Ledger Deducted: ₹${totalPurchaseDeducted.toFixed(2)}.`,
+              };
+
+              await supabase
+                .from('audit_logs')
+                .upsert([auditEntry])
+                .then(() => null, () => null);
+              memoryStore.auditLogs = [auditEntry, ...memoryStore.auditLogs];
+              saveStoreToDisk();
+
+              console.log(`[Supabase Repair] ${auditEntry.details}`);
+            } else {
+              console.warn(
+                '[Supabase Repair] No products matched FAST, SAFAYA, or GLYPHOSATE during migration check.'
+              );
+            }
+          }
+        } catch (zeroErr) {
+          console.error('[Supabase Migration Error] zero FAST/SAFAYA/GLYPHOSATE stock:', zeroErr);
+        }
+      }
+
+      // One-time guarded cleanup: delete all sales-related transactions for POS Demo Product 001
+      // and revert its stock back by the deleted sold quantity
+      if (
+        !didRunDeleteDemoSalesOnce &&
+        !p.error &&
+        Array.isArray(p.data) &&
+        cloudLedger.hadCloudSuccess &&
+        supabase &&
+        supabaseStatus.connected
+      ) {
+        didRunDeleteDemoSalesOnce = true;
+        try {
+          const MIGRATION_ID = 'mig-delete-pos-demo-001-sales-2026-12-22';
+          const { data: migCheck, error: migCheckErr } = await supabase
+            .from('audit_logs')
+            .select('id')
+            .eq('id', MIGRATION_ID)
+            .limit(1);
+          if (!migCheckErr && (!Array.isArray(migCheck) || migCheck.length === 0)) {
+            const demoProd = memoryStore.products.find(
+              (prod) =>
+                String(prod.barcode || '').trim() === '890100139562' ||
+                String(prod.name || '').trim().toLowerCase() === 'pos demo product 001'
+            );
+            const demoPid = demoProd ? Number(demoProd.id) : null;
+            const demoBarcode = String(demoProd?.barcode || '890100139562').trim();
+
+            const isDemoSaleItem = (row: any): boolean => {
+              if (!row) return false;
+              const pid = Number(row.productId || 0);
+              const bc = String(row.barcode || '').trim();
+              const nm = String(row.productName || '').trim().toLowerCase();
+              return (
+                (demoPid !== null && pid === demoPid) ||
+                (Boolean(demoBarcode) && bc === demoBarcode) ||
+                nm === 'pos demo product 001'
+              );
+            };
+
+            const matchedLedgerItems = memoryStore.ledger.filter(isDemoSaleItem);
+            const deletedSoldQty = Number(
+              matchedLedgerItems
+                .reduce((sum, it) => sum + Number(it.quantity || 0), 0)
+                .toFixed(3)
+            );
+            const affectedInvoiceNos = new Set<string>(
+              matchedLedgerItems
+                .map((it) => String(it.invoiceNo || '').trim())
+                .filter(Boolean)
+            );
+
+            // 1. Delete or update matching rows in Invoice Analytics
+            let deletedInvRowsCount = 0;
+            let updatedInvRowsCount = 0;
+            const { data: invRows } = await supabase.from('Invoice Analytics').select('*');
+            if (Array.isArray(invRows)) {
+              for (const r of invRows) {
+                if (Array.isArray(r.itemsDetail) && r.itemsDetail.length > 0) {
+                  const keptItems = r.itemsDetail.filter((it: any) => !isDemoSaleItem(it));
+                  if (keptItems.length < r.itemsDetail.length) {
+                    if (r.invoiceNo) affectedInvoiceNos.add(String(r.invoiceNo).trim());
+                    if (keptItems.length === 0) {
+                      deletedInvRowsCount++;
+                      if (r.saleItemId !== undefined && r.saleItemId !== null) {
+                        await supabase
+                          .from('Invoice Analytics')
+                          .delete()
+                          .eq('saleItemId', r.saleItemId);
+                      } else if (r.id !== undefined && r.id !== null) {
+                        await supabase.from('Invoice Analytics').delete().eq('id', r.id);
+                      } else if (r.invoiceNo) {
+                        await supabase
+                          .from('Invoice Analytics')
+                          .delete()
+                          .eq('invoiceNo', r.invoiceNo);
+                      }
+                    } else {
+                      updatedInvRowsCount++;
+                      const newTotal = keptItems.reduce(
+                        (s: number, it: any) => s + Number(it.lineTotal || 0),
+                        0
+                      );
+                      const newBase = keptItems.reduce(
+                        (s: number, it: any) => s + Number(it.baseAmount || 0),
+                        0
+                      );
+                      const newGst = keptItems.reduce(
+                        (s: number, it: any) => s + Number(it.totalGstAmount || 0),
+                        0
+                      );
+                      const updatePayload = {
+                        itemsDetail: keptItems,
+                        totalProducts: keptItems.length,
+                        productsSummary: keptItems
+                          .map((it: any) => `${it.productName} (${it.quantity} ${it.unitType})`)
+                          .join(', '),
+                        lineTotal: Number(newTotal.toFixed(2)),
+                        baseAmount: Number(newBase.toFixed(2)),
+                        totalGst: Number(newGst.toFixed(2)),
+                        cgstAmount: Number((newGst / 2).toFixed(2)),
+                        sgstAmount: Number((newGst / 2).toFixed(2)),
+                      };
+                      if (r.saleItemId !== undefined && r.saleItemId !== null) {
+                        await supabase
+                          .from('Invoice Analytics')
+                          .update(updatePayload)
+                          .eq('saleItemId', r.saleItemId);
+                      } else if (r.id !== undefined && r.id !== null) {
+                        await supabase
+                          .from('Invoice Analytics')
+                          .update(updatePayload)
+                          .eq('id', r.id);
+                      } else if (r.invoiceNo) {
+                        await supabase
+                          .from('Invoice Analytics')
+                          .update(updatePayload)
+                          .eq('invoiceNo', r.invoiceNo);
+                      }
+                    }
+                  }
+                } else if (isDemoSaleItem(r)) {
+                  if (r.invoiceNo) affectedInvoiceNos.add(String(r.invoiceNo).trim());
+                  deletedInvRowsCount++;
+                  if (r.saleItemId !== undefined && r.saleItemId !== null) {
+                    await supabase
+                      .from('Invoice Analytics')
+                      .delete()
+                      .eq('saleItemId', r.saleItemId);
+                  } else if (r.id !== undefined && r.id !== null) {
+                    await supabase.from('Invoice Analytics').delete().eq('id', r.id);
+                  } else if (r.invoiceNo) {
+                    await supabase
+                      .from('Invoice Analytics')
+                      .delete()
+                      .eq('invoiceNo', r.invoiceNo);
+                  }
+                }
+              }
+            }
+
+            // 2. Delete matching rows from sale_transactions (if table exists)
+            let deletedSaleTxCount = 0;
+            const { data: stxRows, error: stxErr } = await supabase
+              .from('sale_transactions')
+              .select('*');
+            if (!stxErr && Array.isArray(stxRows)) {
+              const matchedStx = stxRows.filter(isDemoSaleItem);
+              const stxIds = matchedStx
+                .map((r: any) => r.saleItemId)
+                .filter((id: any) => id !== undefined && id !== null);
+              if (stxIds.length > 0) {
+                deletedSaleTxCount = stxIds.length;
+                await supabase.from('sale_transactions').delete().in('saleItemId', stxIds);
+              }
+            }
+
+            // 3. Delete any CREDIT_NOTE (sales return) notes for POS Demo Product 001
+            const demoCreditNotes = memoryStore.returnNotes.filter(
+              (rn) => rn.noteType === 'CREDIT_NOTE' && isDemoSaleItem(rn)
+            );
+            const deletedCreditReturnQty = Number(
+              demoCreditNotes
+                .reduce((sum, rn) => sum + Number(rn.quantity || 0), 0)
+                .toFixed(3)
+            );
+            if (demoCreditNotes.length > 0) {
+              const cnIds = demoCreditNotes.map((rn) => rn.id);
+              const cnAuditIds = cnIds.map((id) => `audit-${id}`);
+              await supabase
+                .from('return_notes')
+                .delete()
+                .in('id', cnIds)
+                .then(() => null, () => null);
+              await supabase
+                .from('audit_logs')
+                .delete()
+                .in('id', cnAuditIds)
+                .then(() => null, () => null);
+              const cnIdSet = new Set(cnIds);
+              const cnAuditIdSet = new Set(cnAuditIds);
+              memoryStore.returnNotes = memoryStore.returnNotes.filter((rn) => !cnIdSet.has(rn.id));
+              memoryStore.auditLogs = memoryStore.auditLogs.filter(
+                (l) => !cnAuditIdSet.has(String(l.id))
+              );
+            }
+
+            // 4. Remove matched rows from memoryStore.ledger and clean up fully-deleted invoice audit logs
+            memoryStore.ledger = memoryStore.ledger.filter((it) => !isDemoSaleItem(it));
+            const remainingInvoiceNos = new Set<string>(
+              memoryStore.ledger
+                .map((it) => String(it.invoiceNo || '').trim())
+                .filter(Boolean)
+            );
+            const fullyDeletedInvoices = Array.from(affectedInvoiceNos).filter(
+              (inv) => !remainingInvoiceNos.has(inv)
+            );
+
+            if (fullyDeletedInvoices.length > 0) {
+              const { data: saleAuditRows } = await supabase
+                .from('audit_logs')
+                .select('id, action, details')
+                .in('action', ['SALE_COMPLETED', 'INVOICE_DISCOUNT_SYNC'])
+                .limit(1000);
+              if (Array.isArray(saleAuditRows)) {
+                const auditIdsToDelete = saleAuditRows
+                  .filter((row: any) => {
+                    const det = String(row.details || '');
+                    return fullyDeletedInvoices.some((inv) => det.includes(inv));
+                  })
+                  .map((row: any) => String(row.id));
+                if (auditIdsToDelete.length > 0) {
+                  await supabase
+                    .from('audit_logs')
+                    .delete()
+                    .in('id', auditIdsToDelete)
+                    .then(() => null, () => null);
+                  const delAuditSet = new Set(auditIdsToDelete);
+                  memoryStore.auditLogs = memoryStore.auditLogs.filter(
+                    (l) => !delAuditSet.has(String(l.id))
+                  );
+                }
+              }
+            }
+
+            // 5. Revert stock of POS Demo Product 001 in Supabase products & memoryStore
+            let oldStock = demoProd ? Number(demoProd.stock || 0) : 0;
+            let revertedStock = oldStock;
+            if (demoProd && demoPid !== null) {
+              const deltaToRestore = Number((deletedSoldQty - deletedCreditReturnQty).toFixed(3));
+              revertedStock = Math.max(0, Number((oldStock + deltaToRestore).toFixed(3)));
+              if (Math.abs(revertedStock - oldStock) > 0.0001) {
+                const { error: revertErr } = await supabase
+                  .from('products')
+                  .update({ stock: revertedStock })
+                  .eq('id', demoPid);
+                if (!revertErr) {
+                  memoryStore.products = memoryStore.products.map((prod) =>
+                    Number(prod.id) === demoPid ? { ...prod, stock: revertedStock } : prod
+                  );
+                } else {
+                  console.error(
+                    '[Supabase Repair Error] failed reverting POS Demo Product 001 stock:',
+                    revertErr
+                  );
+                }
+              }
+            }
+
+            const auditEntry: AdminAuditLog = {
+              id: MIGRATION_ID,
+              timestamp: getIstDateTimeStr(),
+              action: 'DEMO_SALES_DELETED_STOCK_REVERTED',
+              performedBy: 'SYSTEM ADMIN',
+              details: `Deleted ${matchedLedgerItems.length} sales ledger item(s) (${deletedInvRowsCount} Invoice Analytics row(s) deleted, ${updatedInvRowsCount} updated, ${deletedSaleTxCount} sale_transactions deleted; invoices: ${fullyDeletedInvoices.join(', ') || 'none'}) for "POS Demo Product 001" and reverted stock from ${oldStock} -> ${revertedStock} (+${deletedSoldQty} sold restored).`,
+            };
+
+            await supabase
+              .from('audit_logs')
+              .upsert([auditEntry])
+              .then(() => null, () => null);
+            memoryStore.auditLogs = [auditEntry, ...memoryStore.auditLogs];
+            saveStoreToDisk();
+
+            console.log(`[Supabase Repair] ${auditEntry.details}`);
+          }
+        } catch (delDemoErr) {
+          console.error('[Supabase Migration Error] delete POS Demo Product 001 sales:', delDemoErr);
+        }
+      }
+
+      // One-time guarded adjustment: add +3.19 to SHIMO 30 ML purchase amount (16642.70 -> 16645.89)
+      // without changing or impacting any GST amounts, keeping Balance Sheet & Closing Stock exact
+      if (
+        !didRunShimoPurchaseAdjustOnce &&
+        !p.error &&
+        Array.isArray(p.data) &&
+        supabase &&
+        supabaseStatus.connected
+      ) {
+        didRunShimoPurchaseAdjustOnce = true;
+        try {
+          const MIGRATION_ID = 'mig-adjust-shimo-30ml-plus-319-2026-12-22';
+          const { data: migCheck, error: migCheckErr } = await supabase
+            .from('audit_logs')
+            .select('id')
+            .eq('id', MIGRATION_ID)
+            .limit(1);
+          if (!migCheckErr && (!Array.isArray(migCheck) || migCheck.length === 0)) {
+            const ADJUSTMENT = 3.19;
+            const r2 = (n: number) => Math.round((Number(n || 0) + Number.EPSILON) * 100) / 100;
+
+            const shimoProd = memoryStore.products.find((prod) => {
+              const nm = String(prod.name || '').trim().toLowerCase();
+              const bc = String(prod.barcode || '').trim();
+              return (
+                bc === '890100765964' ||
+                nm === 'shimo 30 ml' ||
+                /^shimo\s*30\s*ml$/i.test(nm)
+              );
+            });
+
+            if (shimoProd) {
+              const shimoPid = Number(shimoProd.id);
+              const shimoBarcode = String(shimoProd.barcode || '').trim();
+
+              const shimoPurchases = memoryStore.purchaseTransactions
+                .filter(
+                  (tx) =>
+                    Number(tx.productId) === shimoPid ||
+                    (shimoBarcode && String(tx.barcode || '').trim() === shimoBarcode) ||
+                    /^shimo\s*30\s*ml$/i.test(String(tx.productName || '').trim())
+                )
+                .sort((a, b) => {
+                  const dateCmp = String(b.purchaseDate || '').localeCompare(
+                    String(a.purchaseDate || '')
+                  );
+                  if (dateCmp !== 0) return dateCmp;
+                  return String(b.id || '').localeCompare(String(a.id || ''));
+                });
+
+              // Prefer exact match near 16642.70 (base or total), else latest/primary purchase transaction
+              const targetTx =
+                shimoPurchases.find(
+                  (tx) =>
+                    Math.abs(Number(tx.baseAmount || 0) - 16642.7) < 0.05 ||
+                    Math.abs(Number(tx.totalAmount || 0) - 16642.7) < 0.05
+                ) || shimoPurchases[0];
+
+              let txLogSummary = 'No purchase transaction found (catalog costPrice adjusted only)';
+
+              if (targetTx) {
+                const oldAutoGst = Number(targetTx.totalGstAmount || 0);
+                const oldCgst = Number(targetTx.cgstAmount || 0);
+                const oldSgst = Number(targetTx.sgstAmount || 0);
+                const oldBase =
+                  Number(targetTx.baseAmount || 0) > 0
+                    ? Number(targetTx.baseAmount || 0)
+                    : Math.max(0, Number(targetTx.totalAmount || 0) - oldAutoGst);
+                const newBase = r2(oldBase + ADJUSTMENT);
+                const newTotal = r2(newBase + oldAutoGst);
+
+                const effectiveGst =
+                  targetTx.isManualGst &&
+                  targetTx.manualGstPaid !== undefined &&
+                  Number.isFinite(Number(targetTx.manualGstPaid))
+                    ? Number(targetTx.manualGstPaid)
+                    : oldAutoGst;
+                const commAmt = Number(targetTx.commissionAmount || 0);
+                const deductedComm =
+                  commAmt > 0 && (targetTx.commissionMode || 'DEDUCT_BILL') === 'DEDUCT_BILL'
+                    ? r2(Math.min(r2(newBase + effectiveGst), commAmt))
+                    : 0;
+                const newNetPayable = r2(Math.max(0, r2(newBase + effectiveGst) - deductedComm));
+
+                const updatedTx: PurchaseTransaction = normalizePurchaseTransaction({
+                  ...targetTx,
+                  baseAmount: newBase,
+                  cgstAmount: oldCgst,
+                  sgstAmount: oldSgst,
+                  totalGstAmount: oldAutoGst,
+                  totalAmount: newTotal,
+                  isManualGst: Boolean(targetTx.isManualGst),
+                  manualGstPaid: targetTx.manualGstPaid,
+                  autoGstAmount:
+                    targetTx.autoGstAmount !== undefined ? targetTx.autoGstAmount : oldAutoGst,
+                  netPayableAmount: newNetPayable,
+                });
+
+                await smartUpsertToSupabase('purchase_transactions', [
+                  serializeExtendedPurchaseTxForSupabase(updatedTx),
+                ]);
+
+                // Also update any PURCHASE_TRANSACTION audit mirror rows so getAllPurchaseTransactions stays in sync
+                const { data: purchaseAuditRows } = await supabase
+                  .from('audit_logs')
+                  .select('id, details')
+                  .eq('action', 'PURCHASE_TRANSACTION')
+                  .limit(1000);
+                if (Array.isArray(purchaseAuditRows)) {
+                  const summary = `${updatedTx.purchaseRef} | ${updatedTx.entryType} | +${updatedTx.addedQuantity} ${updatedTx.unit} "${updatedTx.productName}" (Total: ₹${updatedTx.totalAmount.toFixed(2)})`;
+                  for (const row of purchaseAuditRows) {
+                    const parsed = parsePurchaseTxFromAuditDetails(row.details);
+                    if (parsed?.id === targetTx.id) {
+                      await supabase
+                        .from('audit_logs')
+                        .upsert([
+                          {
+                            id: String(row.id),
+                            timestamp: updatedTx.purchaseDate,
+                            action: 'PURCHASE_TRANSACTION',
+                            performedBy: updatedTx.performedBy,
+                            details: `[PURCHASE_TX:${JSON.stringify(updatedTx)}] ${summary}`,
+                          },
+                        ])
+                        .then(() => null, () => null);
+                    }
+                  }
+                }
+
+                memoryStore.purchaseTransactions = memoryStore.purchaseTransactions.map((tx) =>
+                  tx.id === updatedTx.id ? updatedTx : tx
+                );
+
+                txLogSummary = `Tx ${updatedTx.purchaseRef}: Base ₹${oldBase.toFixed(2)} -> ₹${newBase.toFixed(2)}, Total ₹${Number(targetTx.totalAmount || 0).toFixed(2)} -> ₹${newTotal.toFixed(2)} (GST unchanged at ₹${effectiveGst.toFixed(2)})`;
+              }
+
+              // Update SHIMO 30 ML costPrice proportionally so Closing Stock Valuation on Balance Sheet matches +3.19 exactly
+              const oldCostPrice = Number(shimoProd.costPrice || 0);
+              const denomQty =
+                Number(shimoProd.stock || 0) > 0
+                  ? Number(shimoProd.stock)
+                  : targetTx && Number(targetTx.addedQuantity || 0) > 0
+                  ? Number(targetTx.addedQuantity)
+                  : 0;
+              const newCostPrice =
+                denomQty > 0
+                  ? Number((oldCostPrice + ADJUSTMENT / denomQty).toFixed(6))
+                  : oldCostPrice;
+
+              if (denomQty > 0 && Math.abs(newCostPrice - oldCostPrice) > 0.0000001) {
+                const { error: prodCostErr } = await supabase
+                  .from('products')
+                  .update({ costPrice: newCostPrice })
+                  .eq('id', shimoPid);
+                if (!prodCostErr) {
+                  memoryStore.products = memoryStore.products.map((prod) =>
+                    Number(prod.id) === shimoPid ? { ...prod, costPrice: newCostPrice } : prod
+                  );
+                } else {
+                  console.error(
+                    '[Supabase Repair Error] failed updating SHIMO 30 ML costPrice:',
+                    prodCostErr
+                  );
+                }
+              }
+
+              const auditEntry: AdminAuditLog = {
+                id: MIGRATION_ID,
+                timestamp: getIstDateTimeStr(),
+                action: 'PURCHASE_AMOUNT_ADJUSTED',
+                performedBy: 'SYSTEM ADMIN',
+                details: `Added +₹${ADJUSTMENT.toFixed(2)} to "${shimoProd.name}" purchase amount without altering GST. ${txLogSummary}; Unit Cost ₹${oldCostPrice} -> ₹${newCostPrice} (Qty: ${denomQty}).`,
+              };
+
+              await supabase
+                .from('audit_logs')
+                .upsert([auditEntry])
+                .then(() => null, () => null);
+              memoryStore.auditLogs = [auditEntry, ...memoryStore.auditLogs];
+              saveStoreToDisk();
+
+              console.log(`[Supabase Repair] ${auditEntry.details}`);
+            } else {
+              console.warn(
+                '[Supabase Repair] Product "SHIMO 30 ML" not found during +3.19 purchase adjustment.'
+              );
+            }
+          }
+        } catch (shimoErr) {
+          console.error('[Supabase Migration Error] adjust SHIMO 30 ML purchase amount:', shimoErr);
         }
       }
 

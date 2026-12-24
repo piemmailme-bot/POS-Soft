@@ -23,17 +23,19 @@ export const printElement = (elementId: string, paperFormat?: PrintPaperFormat) 
     if (paperFormat === '58mm') {
       pageStyle.textContent = `
         @media print {
-          @page { size: 58mm auto; margin: 1mm; }
-          .print-container { width: 56mm !important; padding: 0 !important; margin: 0 !important; }
-          .print-container > * { max-width: 100% !important; border: none !important; box-shadow: none !important; padding: 4px !important; }
+          @page { size: 58mm auto; margin: 0mm; }
+          html, body { width: 58mm !important; margin: 0 !important; padding: 0 !important; background: #ffffff !important; color: #000000 !important; }
+          .print-container { position: absolute !important; top: 0 !important; left: 0 !important; right: 0 !important; width: 48mm !important; padding: 1mm 1mm !important; margin: 0 auto !important; background: #ffffff !important; color: #000000 !important; }
+          .print-container > * { max-width: 100% !important; border: none !important; border-radius: 0 !important; box-shadow: none !important; padding: 2px 0 !important; background: #ffffff !important; }
         }
       `;
     } else if (paperFormat === '80mm') {
       pageStyle.textContent = `
         @media print {
-          @page { size: 80mm auto; margin: 2mm; }
-          .print-container { width: 76mm !important; padding: 0 !important; margin: 0 !important; }
-          .print-container > * { max-width: 100% !important; border: none !important; box-shadow: none !important; padding: 6px !important; }
+          @page { size: 80mm auto; margin: 0mm; }
+          html, body { width: 80mm !important; margin: 0 !important; padding: 0 !important; background: #ffffff !important; color: #000000 !important; }
+          .print-container { position: absolute !important; top: 0 !important; left: 0 !important; right: 0 !important; width: 72mm !important; padding: 1.5mm 1mm !important; margin: 0 auto !important; background: #ffffff !important; color: #000000 !important; }
+          .print-container > * { max-width: 100% !important; border: none !important; border-radius: 0 !important; box-shadow: none !important; padding: 2px 0 !important; background: #ffffff !important; }
         }
       `;
     } else {
@@ -167,14 +169,19 @@ export const printReceiptDirectThermal = async (
     lines.push('\n\n\n');
 
     const encoder = new TextEncoder();
-    const escInit = new Uint8Array([0x1b, 0x40]); // ESC @ initialize printer
+    // ESC @ (initialize), ESC M 0 (standard crisp Font A 12x24), ESC E 1 (emphasized dark ink)
+    const escInit = new Uint8Array([0x1b, 0x40, 0x1b, 0x4d, 0x00, 0x1b, 0x45, 0x01]);
+    const escResetEmph = new Uint8Array([0x1b, 0x45, 0x00]);
     const escCut = new Uint8Array([0x1d, 0x56, 0x41, 0x10]); // GS V A partial cut
     const bodyBytes = encoder.encode(lines.join('\n'));
 
-    const payload = new Uint8Array(escInit.length + bodyBytes.length + escCut.length);
+    const payload = new Uint8Array(
+      escInit.length + bodyBytes.length + escResetEmph.length + escCut.length
+    );
     payload.set(escInit, 0);
     payload.set(bodyBytes, escInit.length);
-    payload.set(escCut, escInit.length + bodyBytes.length);
+    payload.set(escResetEmph, escInit.length + bodyBytes.length);
+    payload.set(escCut, escInit.length + bodyBytes.length + escResetEmph.length);
 
     const writer = cachedSerialPort.writable.getWriter();
     try {

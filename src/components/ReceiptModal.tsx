@@ -48,7 +48,15 @@ export const ReceiptModal: React.FC<ReceiptModalProps> = ({
         mode: invoice.paymentMode,
       });
 
-      QRCode.toDataURL(payload, { width: 140, margin: 1 })
+      QRCode.toDataURL(payload, {
+        width: 320,
+        margin: 2,
+        errorCorrectionLevel: 'M',
+        color: {
+          dark: '#000000',
+          light: '#ffffff',
+        },
+      })
         .then((url) => setDigitalQrUrl(url))
         .catch(() => {});
     }
@@ -225,84 +233,92 @@ export const ReceiptModal: React.FC<ReceiptModalProps> = ({
         <div className="p-4 overflow-y-auto bg-slate-100 flex-1">
           <div
             id="printable-receipt"
-            className={`bg-white p-5 rounded-xl border border-slate-300 shadow-sm font-mono-code text-xs text-slate-900 mx-auto ${widthClass}`}
+            className={`thermal-receipt-print bg-white p-5 rounded-xl border border-slate-300 shadow-sm text-xs text-black mx-auto tabular-nums ${widthClass}`}
           >
             {/* Header */}
-            <div className="text-center pb-3 border-b border-dashed border-slate-400">
-              <h2 className="font-extrabold text-sm uppercase tracking-wider">{society.name}</h2>
-              <p className="text-[11px] text-slate-700 mt-0.5">{society.address}</p>
+            <div className="receipt-divider text-center pb-3 border-b-2 border-dashed border-black">
+              <h2 className="font-black text-[15px] leading-snug text-black uppercase tracking-wide">
+                {society.name}
+              </h2>
+              <p className="text-[11px] font-semibold text-black leading-snug mt-1">
+                {society.address}
+              </p>
               {society.regNo && (
-                <p className="text-[10px] text-slate-500">Reg: {society.regNo}</p>
+                <p className="text-[11px] font-semibold text-black leading-snug">
+                  Reg: {society.regNo}
+                </p>
               )}
               {society.email && (
-                <p className="text-[10px] text-slate-600">Email: {society.email}</p>
+                <p className="text-[11px] font-semibold text-black leading-snug">
+                  Email: {society.email}
+                </p>
               )}
               {society.gstin && (
-                <p className="text-[10px] font-bold text-slate-800 mt-0.5">
+                <p className="text-[11px] font-bold text-black mt-1">
                   GSTIN: {society.gstin} {society.stateCode ? `(State: ${society.stateCode})` : ''}
                 </p>
               )}
-              <div className="mt-1 text-[11px] font-bold text-emerald-800 bg-emerald-50 py-0.5 rounded">
+              <div className="receipt-banner mt-2 text-[11px] font-extrabold text-black bg-emerald-50 border-y border-black py-1 tracking-wide">
                 GST TAX INVOICE / RETAIL MEMO
               </div>
             </div>
 
             {/* Bill Info */}
-            <div className="py-2.5 border-b border-dashed border-slate-400 text-[11px] space-y-1">
-              <div className="flex justify-between">
-                <span className="text-slate-600">Invoice No:</span>
-                <span className="font-bold">{invoice.invoiceNo}</span>
+            <div className="receipt-divider py-2.5 border-b-2 border-dashed border-black text-[11px] leading-snug space-y-1 text-black">
+              <div className="flex justify-between gap-2">
+                <span className="font-semibold">Invoice No:</span>
+                <span className="font-bold text-right">{invoice.invoiceNo}</span>
               </div>
-              <div className="flex justify-between">
-                <span className="text-slate-600">Date/Time:</span>
-                <span>{invoice.saleDate}</span>
+              <div className="flex justify-between gap-2">
+                <span className="font-semibold">Date/Time:</span>
+                <span className="font-bold text-right">{invoice.saleDate}</span>
               </div>
-              <div className="flex justify-between">
-                <span className="text-slate-600">Customer:</span>
-                <span className="font-bold truncate max-w-[190px]">{invoice.customerName}</span>
+              <div className="flex justify-between gap-2">
+                <span className="font-semibold">Customer:</span>
+                <span className="font-bold truncate max-w-[190px] text-right">{invoice.customerName}</span>
               </div>
               {invoice.buyerGstin && (
-                <div className="flex justify-between">
-                  <span className="text-slate-600">Buyer GSTIN:</span>
-                  <span className="font-bold text-slate-900">{invoice.buyerGstin}</span>
+                <div className="flex justify-between gap-2">
+                  <span className="font-semibold">Buyer GSTIN:</span>
+                  <span className="font-bold text-right">{invoice.buyerGstin}</span>
                 </div>
               )}
-              <div className="flex justify-between">
-                <span className="text-slate-600">Payment Mode:</span>
-                <span className="font-bold text-emerald-700">{invoice.paymentMode}</span>
+              <div className="flex justify-between gap-2">
+                <span className="font-semibold">Payment Mode:</span>
+                <span className="font-extrabold text-right">{invoice.paymentMode}</span>
               </div>
               {invoice.upiTxnRef && (
-                <div className="flex justify-between">
-                  <span className="text-slate-600">UPI Ref / UTR:</span>
-                  <span className="text-[10px]">{invoice.upiTxnRef}</span>
+                <div className="flex justify-between gap-2">
+                  <span className="font-semibold">UPI Ref / UTR:</span>
+                  <span className="font-bold text-[10.5px] text-right break-all">{invoice.upiTxnRef}</span>
                 </div>
               )}
             </div>
 
             {/* Items Table */}
-            <div className="py-2.5 border-b border-dashed border-slate-400">
-              <table className="w-full text-[11px]">
+            <div className="receipt-divider py-2.5 border-b-2 border-dashed border-black">
+              <table className="w-full text-[11px] text-black border-collapse">
                 <thead>
-                  <tr className="border-b border-slate-300 text-slate-500 text-left">
-                    <th className="pb-1 font-semibold">Item / HSN</th>
-                    <th className="pb-1 text-center font-semibold">Qty</th>
-                    <th className="pb-1 text-right font-semibold">Total</th>
+                  <tr className="border-b-2 border-black text-black text-left">
+                    <th className="pb-1 font-extrabold">Item / HSN</th>
+                    <th className="pb-1 text-center font-extrabold">Qty</th>
+                    <th className="pb-1 text-right font-extrabold">Total</th>
                   </tr>
                 </thead>
-                <tbody className="divide-y divide-slate-100">
+                <tbody className="divide-y divide-black/30">
                   {invoice.items.map((item, idx) => (
-                    <tr key={idx} className="py-1">
-                      <td className="py-1 pr-2 font-medium leading-tight">
-                        <div className="text-slate-900">{item.productName}</div>
-                        <div className="text-[9px] text-slate-500 font-normal">
+                    <tr key={idx}>
+                      <td className="py-1.5 pr-2 font-bold leading-tight text-black">
+                        <div>{item.productName}</div>
+                        <div className="receipt-subtext text-[10.5px] font-semibold text-black mt-0.5">
                           {item.hsnCode ? `HSN: ${item.hsnCode} · ` : ''}
                           {item.gstPercent ? `GST ${item.gstPercent}%` : '0% GST'}
                         </div>
                       </td>
-                      <td className="py-1 px-2 text-center whitespace-nowrap font-bold text-slate-800">
+                      <td className="py-1.5 px-1.5 text-center whitespace-nowrap font-bold text-black">
                         {formatQuantityWithSubunit(item.quantity, item.unitType)}
                       </td>
-                      <td className="py-1 text-right font-bold whitespace-nowrap">
+                      <td className="py-1.5 text-right font-bold whitespace-nowrap text-black">
                         ₹{item.lineTotal.toFixed(2)}
                       </td>
                     </tr>
@@ -312,41 +328,45 @@ export const ReceiptModal: React.FC<ReceiptModalProps> = ({
             </div>
 
             {/* Totals */}
-            <div className="py-2.5 border-b border-dashed border-slate-400 space-y-1 text-[11px]">
+            <div className="receipt-divider py-2.5 border-b-2 border-dashed border-black space-y-1 text-[11px] text-black">
               {invoice.discount > 0 && (
                 <>
-                  <div className="flex justify-between text-slate-500">
+                  <div className="flex justify-between gap-2 font-semibold">
                     <span>Gross Value (Excl. GST):</span>
                     <span>₹{grossExGstBeforeDiscount.toFixed(2)}</span>
                   </div>
-                  <div className="flex justify-between text-emerald-700 font-bold">
+                  <div className="flex justify-between gap-2 font-bold">
                     <span>- Bill Discount Allowed:</span>
                     <span>-₹{invoice.discount.toFixed(2)}</span>
                   </div>
                 </>
               )}
-              <div className="flex justify-between text-slate-600">
+              <div className="flex justify-between gap-2 font-semibold">
                 <span>Taxable Base (Excl. GST):</span>
-                <span>₹{effectiveTaxableBase.toFixed(2)}</span>
+                <span className="font-bold">₹{effectiveTaxableBase.toFixed(2)}</span>
               </div>
               {(invoice.totalGst || 0) > 0 && (
                 <>
-                  <div className="flex justify-between text-slate-600">
+                  <div className="flex justify-between gap-2 font-semibold">
                     <span>CGST:</span>
-                    <span>₹{(invoice.cgstAmount ?? (invoice.totalGst || 0) / 2).toFixed(2)}</span>
+                    <span className="font-bold">
+                      ₹{(invoice.cgstAmount ?? (invoice.totalGst || 0) / 2).toFixed(2)}
+                    </span>
                   </div>
-                  <div className="flex justify-between text-slate-600">
+                  <div className="flex justify-between gap-2 font-semibold">
                     <span>SGST:</span>
-                    <span>₹{(invoice.sgstAmount ?? (invoice.totalGst || 0) / 2).toFixed(2)}</span>
+                    <span className="font-bold">
+                      ₹{(invoice.sgstAmount ?? (invoice.totalGst || 0) / 2).toFixed(2)}
+                    </span>
                   </div>
-                  <div className="flex justify-between text-emerald-800 font-bold">
+                  <div className="flex justify-between gap-2 font-bold">
                     <span>+ Total Output GST:</span>
                     <span>₹{(invoice.totalGst || 0).toFixed(2)}</span>
                   </div>
                 </>
               )}
               {displayRoundOff !== 0 && (
-                <div className="flex justify-between text-amber-800 font-semibold">
+                <div className="flex justify-between gap-2 font-bold">
                   <span>+ Round Off Adjustment:</span>
                   <span>
                     {displayRoundOff > 0
@@ -355,18 +375,18 @@ export const ReceiptModal: React.FC<ReceiptModalProps> = ({
                   </span>
                 </div>
               )}
-              <div className="flex justify-between font-extrabold text-sm pt-1 border-t border-slate-200">
+              <div className="receipt-total flex justify-between gap-2 font-black text-[14px] pt-1.5 mt-1 border-t-2 border-black text-black">
                 <span>NET PAYABLE (ROUNDED):</span>
-                <span className="text-emerald-800">₹{invoice.grandTotal.toFixed(2)}</span>
+                <span className="whitespace-nowrap">₹{invoice.grandTotal.toFixed(2)}</span>
               </div>
 
               {invoice.paymentMode === 'SPLIT' && (
-                <div className="pt-1.5 border-t border-slate-200 text-[10px] text-slate-700 space-y-0.5">
-                  <div className="flex justify-between">
+                <div className="pt-1.5 mt-1 border-t border-black text-[11px] font-semibold text-black space-y-0.5">
+                  <div className="flex justify-between gap-2">
                     <span>Paid by Cash:</span>
                     <span className="font-bold">₹{(invoice.cashPaid || 0).toFixed(2)}</span>
                   </div>
-                  <div className="flex justify-between">
+                  <div className="flex justify-between gap-2">
                     <span>Paid by UPI QR:</span>
                     <span className="font-bold">₹{(invoice.upiPaid || 0).toFixed(2)}</span>
                   </div>
@@ -374,12 +394,12 @@ export const ReceiptModal: React.FC<ReceiptModalProps> = ({
               )}
 
               {invoice.paymentMode === 'CREDIT' && (
-                <div className="pt-1.5 border-t border-slate-200 text-[10px] text-amber-900 space-y-0.5">
-                  <div className="flex justify-between">
+                <div className="pt-1.5 mt-1 border-t border-black text-[11px] font-semibold text-black space-y-0.5">
+                  <div className="flex justify-between gap-2">
                     <span>Cash Down-Payment:</span>
-                    <span>₹{(invoice.cashPaid || 0).toFixed(2)}</span>
+                    <span className="font-bold">₹{(invoice.cashPaid || 0).toFixed(2)}</span>
                   </div>
-                  <div className="flex justify-between font-bold">
+                  <div className="flex justify-between gap-2 font-bold">
                     <span>Member Credit Due (Sundry Debtors):</span>
                     <span>₹{(invoice.creditDue ?? invoice.grandTotal).toFixed(2)}</span>
                   </div>
@@ -387,12 +407,12 @@ export const ReceiptModal: React.FC<ReceiptModalProps> = ({
               )}
 
               {invoice.paymentMode === 'CASH' && invoice.tenderedCash && (
-                <div className="pt-1.5 border-t border-slate-200 text-[10px] text-slate-600 space-y-0.5">
-                  <div className="flex justify-between">
+                <div className="pt-1.5 mt-1 border-t border-black text-[11px] font-semibold text-black space-y-0.5">
+                  <div className="flex justify-between gap-2">
                     <span>Cash Tendered:</span>
-                    <span>₹{invoice.tenderedCash.toFixed(2)}</span>
+                    <span className="font-bold">₹{invoice.tenderedCash.toFixed(2)}</span>
                   </div>
-                  <div className="flex justify-between font-bold text-slate-900">
+                  <div className="flex justify-between gap-2 font-bold text-black">
                     <span>Change Returned:</span>
                     <span>₹{(invoice.changeDue || 0).toFixed(2)}</span>
                   </div>
@@ -400,16 +420,19 @@ export const ReceiptModal: React.FC<ReceiptModalProps> = ({
               )}
             </div>
 
-            <div className="pt-3 text-center flex flex-col items-center">
+            <div className="pt-3 text-center flex flex-col items-center text-black">
               {digitalQrUrl && (
                 <img
                   src={digitalQrUrl}
                   alt="Invoice QR"
-                  className="w-20 h-20 border border-slate-300 p-1 rounded"
+                  className="receipt-qr w-28 h-28 bg-white border border-black p-1"
+                  style={{ imageRendering: 'pixelated' }}
                 />
               )}
-              <p className="text-[10px] text-slate-500 mt-1">Scan for digital e-invoice verification</p>
-              <p className="text-[10px] font-bold text-slate-700 mt-2">
+              <p className="text-[10.5px] font-semibold text-black mt-1.5">
+                Scan for digital e-invoice verification
+              </p>
+              <p className="text-[11px] font-bold text-black mt-1.5 leading-snug">
                 Thank you for patronizing {society.name}!
               </p>
             </div>
