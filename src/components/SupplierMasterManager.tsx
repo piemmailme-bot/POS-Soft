@@ -23,6 +23,7 @@ import {
   FileText,
   Filter,
   RefreshCw,
+  Printer,
 } from 'lucide-react';
 import {
   AccountLedgerVoucher,
@@ -62,6 +63,14 @@ const fmtCurrency = (val: number) =>
     maximumFractionDigits: 2,
   })}`;
 
+const escapeHtml = (value: unknown): string =>
+  String(value ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+
 export const SupplierMasterManager: React.FC<SupplierMasterManagerProps> = ({
   suppliers,
   purchaseTransactions,
@@ -99,6 +108,13 @@ export const SupplierMasterManager: React.FC<SupplierMasterManagerProps> = ({
   const [isDeleting, setIsDeleting] = useState(false);
 
   const [toast, setToast] = useState<{ text: string; isError?: boolean } | null>(null);
+
+  // All-Companies combined transactions view filters
+  const [allTxCompanyFilter, setAllTxCompanyFilter] = useState<string>('ALL');
+  const [allTxTypeFilter, setAllTxTypeFilter] = useState<
+    'ALL' | 'PURCHASE' | 'PAYMENT' | 'DEBIT_NOTE' | 'OPENING'
+  >('ALL');
+  const [allTxSearch, setAllTxSearch] = useState('');
 
   const showToast = (text: string, isError = false) => {
     setToast({ text, isError });
@@ -196,6 +212,108 @@ export const SupplierMasterManager: React.FC<SupplierMasterManagerProps> = ({
     if (historyFilter === 'ALL') return selectedSummary.history;
     return selectedSummary.history.filter((h) => h.type === historyFilter);
   }, [selectedSummary, historyFilter]);
+
+  // Combined transactions across all registered suppliers / companies
+  const allCompanyTransactions = useMemo(() => {
+    const rows: Array<{
+      id: string;
+      supplierId: string;
+      supplierCode: string;
+      supplierName: string;
+      supplierGstin: string;
+      date: string;
+      refNo: string;
+      invoiceNo?: string;
+      type: 'OPENING' | 'PURCHASE' | 'PAYMENT' | 'DEBIT_NOTE';
+      particulars: string;
+      paymentMode: string;
+      billCredit: number;
+      paidDebit: number;
+      companyRunningBalance: number;
+    }> = [];
+
+    for (const summary of supplierSummaries) {
+      const sup = summary.supplier;
+      for (const h of summary.history) {
+        rows.push({
+          id: `${sup.id}-${h.id}`,
+          supplierId: sup.id,
+          supplierCode: sup.supplierCode || '',
+          supplierName: sup.name,
+          supplierGstin: sup.gstin || '',
+          date: h.date || '',
+          refNo: h.refNo || '',
+          invoiceNo: h.invoiceNo,
+          type: h.type,
+          particulars: h.particulars || '',
+          paymentMode: h.paymentMode || '',
+          billCredit: Number(h.billCredit || 0),
+          paidDebit: Number(h.paidDebit || 0),
+          companyRunningBalance: Number(h.runningNetBalance || 0),
+        });
+      }
+    }
+
+    rows.sort((a, b) => {
+      const dateCmp = String(b.date || '').localeCompare(String(a.date || ''));
+      if (dateCmp !== 0) return dateCmp;
+      const refCmp = String(b.refNo || '').localeCompare(String(a.refNo || ''));
+      if (refCmp !== 0) return refCmp;
+      return a.supplierName.localeCompare(b.supplierName);
+    });
+
+    return rows;
+  }, [supplierSummaries]);
+
+  const filteredAllTx = useMemo(() => {
+    const q = allTxSearch.trim().toLowerCase();
+    return allCompanyTransactions.filter((row) => {
+      if (allTxCompanyFilter !== 'ALL' && row.supplierId !== allTxCompanyFilter) return false;
+      if (allTxTypeFilter !== 'ALL' && row.type !== allTxTypeFilter) return false;
+      if (!q) return true;
+      const hay = [
+        row.supplierCode,
+        row.supplierName,
+        row.date,
+        row.refNo,
+        row.invoiceNo || '',
+        row.particulars,
+        row.paymentMode,
+        row.type,
+      ]
+        .join(' ')
+        .toLowerCase();
+      return hay.includes(q);
+    });
+  }, [allCompanyTransactions, allTxCompanyFilter, allTxTypeFilter, allTxSearch]);
+
+  const allTxTypeCounts = useMemo(() => {
+    const scoped =
+      allTxCompanyFilter === 'ALL'
+        ? allCompanyTransactions
+        : allCompanyTransactions.filter((r) => r.supplierId === allTxCompanyFilter);
+    return {
+      ALL: scoped.length,
+      PURCHASE: scoped.filter((r) => r.type === 'PURCHASE').length,
+      PAYMENT: scoped.filter((r) => r.type === 'PAYMENT').length,
+      DEBIT_NOTE: scoped.filter((r) => r.type === 'DEBIT_NOTE').length,
+      OPENING: scoped.filter((r) => r.type === 'OPENING').length,
+    };
+  }, [allCompanyTransactions, allTxCompanyFilter]);
+
+  const filteredAllTxTotals = useMemo(() => {
+    let totalBill = 0;
+    let totalPaid = 0;
+    for (const r of filteredAllTx) {
+      totalBill += r.billCredit;
+      totalPaid += r.paidDebit;
+    }
+    return {
+      totalBill,
+      totalPaid,
+      netBalance: totalBill - totalPaid,
+    };
+  }, [filteredAllTx]);
 
   const handleToggleActive = async (summary: SupplierLedgerSummary) => {
     const sup = summary.supplier;
@@ -307,6 +425,494 @@ export const SupplierMasterManager: React.FC<SupplierMasterManagerProps> = ({
     } finally {
       setIsPaying(false);
     }
+  };
+
+  // Dedicated isolated A4 landscape PDF/print helper (avoids collision with .print-container)
+  const triggerIsolatedPdfPrint = (docTitle: string, bodyHtml: string) => {
+    document
+      .querySelectorAll('.supplier-ledger-print-root')
+      .forEach((node) => node.remove());
+    const oldStyle = document.getElementById('dynamic-supplier-pdf-style');
+    if (oldStyle) oldStyle.remove();
+
+    const style = document.createElement('style');
+    style.id = 'dynamic-supplier-pdf-style';
+    style.textContent = `
+      @media screen {
+        .supplier-ledger-print-root { display: none !important; }
+      }
+      @media print {
+        @page { size: A4 landscape; margin: 8mm; }
+        html, body {
+          background: #ffffff !important;
+          color: #000000 !important;
+          margin: 0 !important;
+          padding: 0 !important;
+          -webkit-print-color-adjust: exact;
+          print-color-adjust: exact;
+        }
+        #root { display: none !important; }
+        .supplier-ledger-print-root,
+        .supplier-ledger-print-root * {
+          visibility: visible !important;
+          box-sizing: border-box !important;
+          color: #000000 !important;
+          box-shadow: none !important;
+          text-shadow: none !important;
+          -webkit-print-color-adjust: exact !important;
+          print-color-adjust: exact !important;
+        }
+        .supplier-ledger-print-root {
+          display: block !important;
+          position: static !important;
+          width: 100% !important;
+          margin: 0 !important;
+          padding: 0 !important;
+          background: #ffffff !important;
+          color: #000000 !important;
+          font-family: Arial, Helvetica, 'Liberation Sans', sans-serif !important;
+          font-size: 9px !important;
+          line-height: 1.3 !important;
+        }
+        .supplier-ledger-print-root .pdf-header {
+          border-bottom: 2px solid #000000;
+          padding-bottom: 6px;
+          margin-bottom: 8px;
+          display: flex;
+          justify-content: space-between;
+          align-items: flex-end;
+          gap: 12px;
+        }
+        .supplier-ledger-print-root .pdf-title {
+          font-size: 14px;
+          font-weight: 800;
+          letter-spacing: 0.3px;
+          text-transform: uppercase;
+          margin: 0;
+        }
+        .supplier-ledger-print-root .pdf-subtitle {
+          font-size: 9.5px;
+          font-weight: 700;
+          margin: 2px 0 0;
+        }
+        .supplier-ledger-print-root .pdf-meta {
+          text-align: right;
+          font-size: 8.5px;
+          line-height: 1.35;
+        }
+        .supplier-ledger-print-root .pdf-party-box {
+          border: 1px solid #000000;
+          padding: 5px 8px;
+          margin-bottom: 7px;
+          display: flex;
+          justify-content: space-between;
+          gap: 14px;
+          font-size: 8.5px;
+        }
+        .supplier-ledger-print-root .pdf-summary {
+          display: flex;
+          flex-wrap: wrap;
+          justify-content: space-between;
+          gap: 8px;
+          border: 1px solid #000000;
+          background: #f5f5f5;
+          padding: 5px 8px;
+          margin-bottom: 8px;
+          font-size: 9px;
+          font-weight: 700;
+        }
+        .supplier-ledger-print-root table {
+          width: 100%;
+          border-collapse: collapse;
+          table-layout: fixed;
+          font-size: 8px;
+        }
+        .supplier-ledger-print-root thead { display: table-header-group; }
+        .supplier-ledger-print-root tfoot { display: table-row-group; }
+        .supplier-ledger-print-root tr { page-break-inside: avoid; break-inside: avoid; }
+        .supplier-ledger-print-root th,
+        .supplier-ledger-print-root td {
+          border: 1px solid #222222;
+          padding: 3.5px 4px;
+          vertical-align: top;
+          word-wrap: break-word;
+          overflow-wrap: anywhere;
+          color: #000000;
+        }
+        .supplier-ledger-print-root th {
+          background: #eaeaea;
+          font-weight: 800;
+          text-transform: uppercase;
+          font-size: 7.5px;
+          text-align: left;
+        }
+        .supplier-ledger-print-root .num { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
+        .supplier-ledger-print-root .ctr { text-align: center; }
+        .supplier-ledger-print-root .mono { font-family: 'Courier New', monospace; }
+        .supplier-ledger-print-root .tfoot-row td {
+          background: #f2f2f2;
+          font-weight: 800;
+          font-size: 8.5px;
+          border-top: 2px solid #000000;
+        }
+        .supplier-ledger-print-root .pdf-footer {
+          margin-top: 10px;
+          display: flex;
+          justify-content: space-between;
+          font-size: 8px;
+          color: #333333;
+        }
+      }
+    `;
+    document.head.appendChild(style);
+
+    const wrapper = document.createElement('div');
+    wrapper.className = 'supplier-ledger-print-root';
+    wrapper.innerHTML = bodyHtml;
+    document.body.appendChild(wrapper);
+
+    const prevTitle = document.title;
+    document.title = docTitle;
+
+    let cleaned = false;
+    const cleanup = () => {
+      if (cleaned) return;
+      cleaned = true;
+      document.title = prevTitle;
+      wrapper.remove();
+      style.remove();
+      window.removeEventListener('afterprint', cleanup);
+    };
+
+    window.addEventListener('afterprint', cleanup);
+    window.setTimeout(() => {
+      window.print();
+      window.setTimeout(cleanup, 3000);
+    }, 120);
+  };
+
+  const printSupplierStatementPdf = (
+    summary: SupplierLedgerSummary,
+    filterMode: 'ALL' | 'PURCHASE' | 'PAYMENT' | 'DEBIT_NOTE' = 'ALL'
+  ) => {
+    const sup = summary.supplier;
+    const entries =
+      filterMode === 'ALL'
+        ? summary.history
+        : summary.history.filter((h) => h.type === filterMode);
+
+    if (entries.length === 0) {
+      showToast('No transactions available to print for the selected filter.', true);
+      return;
+    }
+
+    const printedAt = new Date().toLocaleString('en-IN', {
+      dateStyle: 'medium',
+      timeStyle: 'short',
+    });
+
+    let sumBill = 0;
+    let sumPaid = 0;
+    const rowsHtml = entries
+      .map((item, idx) => {
+        sumBill += Number(item.billCredit || 0);
+        sumPaid += Number(item.paidDebit || 0);
+        const typeLabel =
+          item.type === 'PURCHASE'
+            ? 'Purchase'
+            : item.type === 'PAYMENT'
+            ? 'Payment'
+            : item.type === 'DEBIT_NOTE'
+            ? 'Debit Note'
+            : 'Opening';
+        const balText =
+          item.runningNetBalance > 0
+            ? `${fmtCurrency(item.runningNetBalance)} Pay`
+            : item.runningNetBalance < 0
+            ? `${fmtCurrency(Math.abs(item.runningNetBalance))} Adv`
+            : '₹0.00 Settled';
+
+        return `
+          <tr>
+            <td class="ctr">${idx + 1}</td>
+            <td class="mono">${escapeHtml(item.date || '—')}</td>
+            <td class="mono"><strong>${escapeHtml(item.refNo)}</strong>${
+              item.invoiceNo ? `<br/>Inv: ${escapeHtml(item.invoiceNo)}` : ''
+            }</td>
+            <td class="ctr"><strong>${escapeHtml(typeLabel)}</strong></td>
+            <td>${escapeHtml(item.particulars)}</td>
+            <td class="ctr">${escapeHtml(item.paymentMode)}</td>
+            <td class="num">${item.billCredit > 0 ? escapeHtml(fmtCurrency(item.billCredit)) : '—'}</td>
+            <td class="num">${item.paidDebit > 0 ? escapeHtml(fmtCurrency(item.paidDebit)) : '—'}</td>
+            <td class="num"><strong>${escapeHtml(balText)}</strong></td>
+          </tr>
+        `;
+      })
+      .join('');
+
+    const filterLabel =
+      filterMode === 'ALL'
+        ? 'All Entries'
+        : filterMode === 'PURCHASE'
+        ? 'Purchases Only'
+        : filterMode === 'PAYMENT'
+        ? 'Payments Only'
+        : 'Returns / Debit Notes';
+
+    const html = `
+      <div class="pdf-header">
+        <div>
+          <h1 class="pdf-title">${escapeHtml(society.name || 'Deganga CADPFSCS Ltd')}</h1>
+          <div class="pdf-subtitle">SUPPLIER / COMPANY ACCOUNT STATEMENT (LEDGER)</div>
+          <div style="font-size:8px;margin-top:2px;">
+            ${escapeHtml(society.address || '')}${society.gstin ? ` · GSTIN: ${escapeHtml(society.gstin)}` : ''}
+          </div>
+        </div>
+        <div class="pdf-meta">
+          <div><strong>Filter:</strong> ${escapeHtml(filterLabel)}</div>
+          <div><strong>Entries:</strong> ${entries.length}</div>
+          <div><strong>Printed:</strong> ${escapeHtml(printedAt)}</div>
+        </div>
+      </div>
+
+      <div class="pdf-party-box">
+        <div>
+          <div><strong>Company:</strong> ${escapeHtml(sup.name)} (${escapeHtml(sup.supplierCode || 'SUP')})</div>
+          <div><strong>Category:</strong> ${escapeHtml(sup.supplierCategory || 'Distributor')}${
+            sup.contactPerson ? ` · Contact: ${escapeHtml(sup.contactPerson)}` : ''
+          }</div>
+          <div><strong>Address:</strong> ${escapeHtml(
+            [sup.address, sup.state, sup.pinCode].filter(Boolean).join(', ') || '—'
+          )}</div>
+        </div>
+        <div style="text-align:right;">
+          <div><strong>Mobile:</strong> ${escapeHtml(sup.phone || '—')}${
+            sup.alternatePhone ? ` / ${escapeHtml(sup.alternatePhone)}` : ''
+          }</div>
+          <div><strong>GSTIN:</strong> ${escapeHtml(sup.gstin || 'Unregistered')}</div>
+          <div><strong>PAN:</strong> ${escapeHtml(sup.pan || '—')}</div>
+        </div>
+      </div>
+
+      <div class="pdf-summary">
+        <span>Total Purchases: ${escapeHtml(fmtCurrency(summary.totalPurchases))} (${summary.purchaseCount} bills)</span>
+        <span>Total Payments: ${escapeHtml(fmtCurrency(summary.totalPayments))}</span>
+        <span>Returns Adj: ${escapeHtml(fmtCurrency(summary.purchaseReturnsLedger))}</span>
+        <span>Outstanding Payable: ${escapeHtml(fmtCurrency(summary.outstandingBalance))}</span>
+        <span>Available Advance: ${escapeHtml(fmtCurrency(summary.availableAdvance))}</span>
+      </div>
+
+      <table>
+        <thead>
+          <tr>
+            <th style="width:4%;" class="ctr">#</th>
+            <th style="width:9%;">Date</th>
+            <th style="width:14%;">Ref / Invoice No</th>
+            <th style="width:8%;" class="ctr">Type</th>
+            <th style="width:29%;">Particulars</th>
+            <th style="width:9%;" class="ctr">Mode</th>
+            <th style="width:9%;" class="num">Bill / Payable</th>
+            <th style="width:9%;" class="num">Paid / Adj.</th>
+            <th style="width:9%;" class="num">Balance</th>
+          </tr>
+        </thead>
+        <tbody>
+          ${rowsHtml}
+        </tbody>
+        <tfoot>
+          <tr class="tfoot-row">
+            <td colspan="6" style="text-align:right;">TOTAL (${entries.length} Entries):</td>
+            <td class="num">${escapeHtml(fmtCurrency(sumBill))}</td>
+            <td class="num">${escapeHtml(fmtCurrency(sumPaid))}</td>
+            <td class="num">${escapeHtml(
+              summary.outstandingBalance > 0
+                ? `${fmtCurrency(summary.outstandingBalance)} Pay`
+                : summary.availableAdvance > 0
+                ? `${fmtCurrency(summary.availableAdvance)} Adv`
+                : '₹0.00'
+            )}</td>
+          </tr>
+        </tfoot>
+      </table>
+
+      <div class="pdf-footer">
+        <span>Computer-generated Supplier Statement · Select "Save as PDF" in the print dialog to export PDF.</span>
+        <span>Authorised Signatory: _______________________</span>
+      </div>
+    `;
+
+    const safeCode = (sup.supplierCode || sup.name).replace(/[^a-zA-Z0-9_-]+/g, '_');
+    triggerIsolatedPdfPrint(`Supplier_Ledger_${safeCode}_${getIstDateStr()}`, html);
+  };
+
+  const printAllCompaniesTransactionsPdf = () => {
+    if (filteredAllTx.length === 0) {
+      showToast('No company transactions available to print.', true);
+      return;
+    }
+
+    const printedAt = new Date().toLocaleString('en-IN', {
+      dateStyle: 'medium',
+      timeStyle: 'short',
+    });
+
+    const selectedSupObj =
+      allTxCompanyFilter !== 'ALL'
+        ? suppliers.find((s) => s.id === allTxCompanyFilter) || null
+        : null;
+
+    const filterParts: string[] = [
+      selectedSupObj
+        ? `Company: ${selectedSupObj.name} (${selectedSupObj.supplierCode || ''})`
+        : `All Companies (${supplierSummaries.length})`,
+      allTxTypeFilter === 'ALL' ? 'All Types' : `Type: ${allTxTypeFilter}`,
+    ];
+    if (allTxSearch.trim()) {
+      filterParts.push(`Search: "${allTxSearch.trim()}"`);
+    }
+
+    const companySummaryRows = (
+      selectedSupObj
+        ? supplierSummaries.filter((s) => s.supplier.id === selectedSupObj.id)
+        : supplierSummaries
+    )
+      .map(
+        (s) => `
+          <tr>
+            <td class="mono">${escapeHtml(s.supplier.supplierCode || '—')}</td>
+            <td><strong>${escapeHtml(s.supplier.name)}</strong>${
+              s.supplier.gstin ? ` <span class="mono">(GST: ${escapeHtml(s.supplier.gstin)})</span>` : ''
+            }</td>
+            <td class="ctr">${s.purchaseCount}</td>
+            <td class="ctr">${s.paymentCount}</td>
+            <td class="num">${escapeHtml(fmtCurrency(s.totalPurchases))}</td>
+            <td class="num">${escapeHtml(fmtCurrency(s.totalPayments))}</td>
+            <td class="num"><strong>${escapeHtml(fmtCurrency(s.outstandingBalance))}</strong></td>
+            <td class="num">${escapeHtml(fmtCurrency(s.availableAdvance))}</td>
+          </tr>
+        `
+      )
+      .join('');
+
+    const txRowsHtml = filteredAllTx
+      .map((item, idx) => {
+        const typeLabel =
+          item.type === 'PURCHASE'
+            ? 'Purchase'
+            : item.type === 'PAYMENT'
+            ? 'Payment'
+            : item.type === 'DEBIT_NOTE'
+            ? 'Debit Note'
+            : 'Opening';
+        const balText =
+          item.companyRunningBalance > 0
+            ? `${fmtCurrency(item.companyRunningBalance)} Pay`
+            : item.companyRunningBalance < 0
+            ? `${fmtCurrency(Math.abs(item.companyRunningBalance))} Adv`
+            : '₹0.00';
+
+        return `
+          <tr>
+            <td class="ctr">${idx + 1}</td>
+            <td class="mono">${escapeHtml(item.date || '—')}</td>
+            <td><strong>${escapeHtml(item.supplierName)}</strong><br/><span class="mono">${escapeHtml(item.supplierCode)}</span></td>
+            <td class="mono"><strong>${escapeHtml(item.refNo)}</strong>${
+              item.invoiceNo ? `<br/>Inv: ${escapeHtml(item.invoiceNo)}` : ''
+            }</td>
+            <td class="ctr"><strong>${escapeHtml(typeLabel)}</strong></td>
+            <td>${escapeHtml(item.particulars)}</td>
+            <td class="ctr">${escapeHtml(item.paymentMode)}</td>
+            <td class="num">${item.billCredit > 0 ? escapeHtml(fmtCurrency(item.billCredit)) : '—'}</td>
+            <td class="num">${item.paidDebit > 0 ? escapeHtml(fmtCurrency(item.paidDebit)) : '—'}</td>
+            <td class="num">${escapeHtml(balText)}</td>
+          </tr>
+        `;
+      })
+      .join('');
+
+    const html = `
+      <div class="pdf-header">
+        <div>
+          <h1 class="pdf-title">${escapeHtml(society.name || 'Deganga CADPFSCS Ltd')}</h1>
+          <div class="pdf-subtitle">SUPPLIER / COMPANY MASTER — ALL TRANSACTIONS LEDGER</div>
+          <div style="font-size:8px;margin-top:2px;">
+            ${escapeHtml(society.address || '')}${society.gstin ? ` · GSTIN: ${escapeHtml(society.gstin)}` : ''}
+          </div>
+        </div>
+        <div class="pdf-meta">
+          <div><strong>Filters:</strong> ${escapeHtml(filterParts.join(' | '))}</div>
+          <div><strong>Transactions:</strong> ${filteredAllTx.length}</div>
+          <div><strong>Printed:</strong> ${escapeHtml(printedAt)}</div>
+        </div>
+      </div>
+
+      <div class="pdf-summary">
+        <span>Companies: ${supplierSummaries.length}</span>
+        <span>Total Purchases (All): ${escapeHtml(fmtCurrency(kpis.totalPurchases))}</span>
+        <span>Total Payments (All): ${escapeHtml(fmtCurrency(kpis.totalPayments))}</span>
+        <span>Outstanding Payable (All): ${escapeHtml(fmtCurrency(kpis.totalOutstanding))}</span>
+        <span>Available Advance (All): ${escapeHtml(fmtCurrency(kpis.totalAdvance))}</span>
+      </div>
+
+      <table style="margin-bottom:9px;">
+        <thead>
+          <tr>
+            <th style="width:9%;">ID</th>
+            <th style="width:33%;">Company / Supplier</th>
+            <th style="width:6%;" class="ctr">Bills</th>
+            <th style="width:6%;" class="ctr">Vch</th>
+            <th style="width:12%;" class="num">Total Purchases</th>
+            <th style="width:11%;" class="num">Payments</th>
+            <th style="width:12%;" class="num">Payable Due</th>
+            <th style="width:11%;" class="num">Advance</th>
+          </tr>
+        </thead>
+        <tbody>
+          ${companySummaryRows}
+        </tbody>
+      </table>
+
+      <table>
+        <thead>
+          <tr>
+            <th style="width:3%;" class="ctr">#</th>
+            <th style="width:8%;">Date</th>
+            <th style="width:15%;">Company / Supplier</th>
+            <th style="width:12%;">Ref / Invoice No</th>
+            <th style="width:7%;" class="ctr">Type</th>
+            <th style="width:23%;">Particulars</th>
+            <th style="width:8%;" class="ctr">Mode</th>
+            <th style="width:8%;" class="num">Bill / Payable</th>
+            <th style="width:8%;" class="num">Paid / Adj.</th>
+            <th style="width:8%;" class="num">Co. Bal</th>
+          </tr>
+        </thead>
+        <tbody>
+          ${txRowsHtml}
+        </tbody>
+        <tfoot>
+          <tr class="tfoot-row">
+            <td colspan="7" style="text-align:right;">FILTERED TOTAL (${filteredAllTx.length} Entries):</td>
+            <td class="num">${escapeHtml(fmtCurrency(filteredAllTxTotals.totalBill))}</td>
+            <td class="num">${escapeHtml(fmtCurrency(filteredAllTxTotals.totalPaid))}</td>
+            <td class="num">${escapeHtml(
+              filteredAllTxTotals.netBalance > 0
+                ? `${fmtCurrency(filteredAllTxTotals.netBalance)} Pay`
+                : filteredAllTxTotals.netBalance < 0
+                ? `${fmtCurrency(Math.abs(filteredAllTxTotals.netBalance))} Adv`
+                : '₹0.00'
+            )}</td>
+          </tr>
+        </tfoot>
+      </table>
+
+      <div class="pdf-footer">
+        <span>Computer-generated All-Companies Transactions Report · Select "Save as PDF" in the print dialog to export PDF.</span>
+        <span>Authorised Signatory: _______________________</span>
+      </div>
+    `;
+
+    triggerIsolatedPdfPrint(`All_Companies_Transactions_${getIstDateStr()}`, html);
   };
 
   return (
@@ -434,6 +1040,16 @@ export const SupplierMasterManager: React.FC<SupplierMasterManagerProps> = ({
             </div>
 
             <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={printAllCompaniesTransactionsPdf}
+                disabled={filteredAllTx.length === 0}
+                className="px-3.5 py-2 bg-slate-900 hover:bg-slate-800 disabled:bg-slate-300 disabled:cursor-not-allowed text-white rounded-xl text-xs font-bold flex items-center gap-1.5 shadow-sm transition-colors cursor-pointer"
+                title="Print or save all company transactions as A4 Landscape PDF"
+              >
+                <Printer className="w-3.5 h-3.5" />
+                <span>Print / PDF ({filteredAllTx.length})</span>
+              </button>
               {onRefreshData && (
                 <button
                   type="button"
@@ -691,6 +1307,16 @@ export const SupplierMasterManager: React.FC<SupplierMasterManagerProps> = ({
 
                           <button
                             type="button"
+                            onClick={() => printSupplierStatementPdf(row, 'ALL')}
+                            disabled={row.history.length === 0}
+                            className="p-1 rounded-md bg-slate-900 hover:bg-slate-700 disabled:bg-slate-200 disabled:text-slate-400 text-white transition-colors cursor-pointer disabled:cursor-not-allowed"
+                            title="Print / Save Company Ledger Statement as PDF"
+                          >
+                            <Printer className="w-3 h-3" />
+                          </button>
+
+                          <button
+                            type="button"
                             onClick={() => handleOpenLedger(row, true)}
                             className="p-1 rounded-md bg-emerald-50 hover:bg-emerald-100 text-emerald-700 transition-colors cursor-pointer"
                             title="Record Payment / Advance to Supplier"
@@ -751,6 +1377,237 @@ export const SupplierMasterManager: React.FC<SupplierMasterManagerProps> = ({
                             </button>
                           )}
                         </div>
+                      </td>
+                    </tr>
+                  );
+                })
+              )}
+            </tbody>
+          </table>
+        </div>
+      </div>
+
+      {/* All Companies Transactions Ledger Card */}
+      <div className="bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden">
+        <div className="p-4 border-b border-slate-200 space-y-3">
+          <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-2.5">
+            <div>
+              <h3 className="font-extrabold text-sm sm:text-base text-slate-900 flex items-center gap-2 uppercase tracking-tight">
+                <Receipt className="w-4 h-4 text-indigo-600" />
+                <span>
+                  All Company Transactions ({filteredAllTx.length}{' '}
+                  {filteredAllTx.length === 1 ? 'Entry' : 'Entries'})
+                </span>
+              </h3>
+              <p className="text-[11px] text-slate-500 mt-0.5">
+                Every purchase bill, payment voucher, debit note &amp; opening balance linked to your registered companies.
+              </p>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+              <div className="inline-flex items-center gap-2 px-2.5 py-1 rounded-lg bg-slate-50 border border-slate-200 text-[10.5px] font-mono-code font-bold">
+                <span className="text-slate-600">
+                  Bills:{' '}
+                  <strong className="text-slate-900">
+                    {fmtCurrency(filteredAllTxTotals.totalBill)}
+                  </strong>
+                </span>
+                <span className="text-slate-300">|</span>
+                <span className="text-emerald-700">
+                  Paid: <strong>{fmtCurrency(filteredAllTxTotals.totalPaid)}</strong>
+                </span>
+                <span className="text-slate-300">|</span>
+                <span className="text-amber-700">
+                  Net:{' '}
+                  <strong>
+                    {filteredAllTxTotals.netBalance > 0
+                      ? `${fmtCurrency(filteredAllTxTotals.netBalance)} Pay`
+                      : filteredAllTxTotals.netBalance < 0
+                      ? `${fmtCurrency(Math.abs(filteredAllTxTotals.netBalance))} Adv`
+                      : '₹0.00'}
+                  </strong>
+                </span>
+              </div>
+
+              <button
+                type="button"
+                onClick={printAllCompaniesTransactionsPdf}
+                disabled={filteredAllTx.length === 0}
+                className="px-3 py-1.5 bg-slate-900 hover:bg-slate-800 disabled:bg-slate-300 disabled:cursor-not-allowed text-white rounded-lg text-[11px] font-bold flex items-center gap-1.5 shadow-sm transition-colors cursor-pointer"
+                title="Print or save the filtered company transactions as A4 Landscape PDF"
+              >
+                <Printer className="w-3.5 h-3.5" />
+                <span>Print / PDF ({filteredAllTx.length})</span>
+              </button>
+            </div>
+          </div>
+
+          <div className="flex flex-col md:flex-row items-stretch md:items-center justify-between gap-2.5">
+            <div className="flex flex-wrap items-center gap-2 flex-1">
+              <div className="relative flex-1 min-w-[180px] max-w-xs">
+                <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2" />
+                <input
+                  type="text"
+                  value={allTxSearch}
+                  onChange={(e) => setAllTxSearch(e.target.value)}
+                  placeholder="Search invoice, product, ref, company..."
+                  className="w-full pl-8 pr-3 py-1.5 text-[11px] bg-slate-50 border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                />
+              </div>
+
+              <select
+                value={allTxCompanyFilter}
+                onChange={(e) => setAllTxCompanyFilter(e.target.value)}
+                className="px-2.5 py-1.5 text-[11px] font-bold bg-slate-50 border border-slate-200 rounded-lg text-slate-700 outline-none focus:ring-2 focus:ring-indigo-500 cursor-pointer"
+              >
+                <option value="ALL">All Companies ({supplierSummaries.length})</option>
+                {supplierSummaries.map((s) => (
+                  <option key={s.supplier.id} value={s.supplier.id}>
+                    {s.supplier.supplierCode} · {s.supplier.name} ({s.history.length})
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            <div className="inline-flex flex-wrap items-center bg-slate-100 p-0.5 rounded-lg border border-slate-200">
+              {(
+                [
+                  { id: 'ALL', label: `All (${allTxTypeCounts.ALL})` },
+                  { id: 'PURCHASE', label: `Purchases (${allTxTypeCounts.PURCHASE})` },
+                  { id: 'PAYMENT', label: `Payments (${allTxTypeCounts.PAYMENT})` },
+                  { id: 'DEBIT_NOTE', label: `Returns (${allTxTypeCounts.DEBIT_NOTE})` },
+                ] as const
+              ).map((tab) => (
+                <button
+                  key={tab.id}
+                  type="button"
+                  onClick={() => setAllTxTypeFilter(tab.id)}
+                  className={`px-2.5 py-1 rounded-md text-[10.5px] font-bold transition-colors cursor-pointer ${
+                    allTxTypeFilter === tab.id
+                      ? 'bg-slate-900 text-white'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  {tab.label}
+                </button>
+              ))}
+            </div>
+          </div>
+        </div>
+
+        <div className="w-full overflow-x-auto max-h-[520px] overflow-y-auto">
+          <table className="w-full text-left text-[10.5px] border-collapse">
+            <thead className="bg-slate-50 border-b border-slate-200 text-slate-600 font-bold uppercase text-[9px] tracking-tight sticky top-0 z-10">
+              <tr>
+                <th className="py-2 px-2">Date</th>
+                <th className="py-2 px-2">Company / Supplier</th>
+                <th className="py-2 px-2">Ref / Invoice</th>
+                <th className="py-2 px-1.5 text-center">Type</th>
+                <th className="py-2 px-2">Particulars</th>
+                <th className="py-2 px-1.5 text-center">Mode</th>
+                <th className="py-2 px-2 text-right">Bill / Payable</th>
+                <th className="py-2 px-2 text-right">Paid / Adj.</th>
+                <th className="py-2 px-2 text-right">Co. Balance</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-slate-200">
+              {filteredAllTx.length === 0 ? (
+                <tr>
+                  <td colSpan={9} className="py-10 text-center text-slate-400">
+                    No transactions match the current company or filter selection.
+                  </td>
+                </tr>
+              ) : (
+                filteredAllTx.map((item) => {
+                  const badgeClass =
+                    item.type === 'PURCHASE'
+                      ? 'bg-indigo-100 text-indigo-800 border-indigo-200'
+                      : item.type === 'PAYMENT'
+                      ? 'bg-emerald-100 text-emerald-800 border-emerald-200'
+                      : item.type === 'DEBIT_NOTE'
+                      ? 'bg-rose-100 text-rose-800 border-rose-200'
+                      : 'bg-amber-100 text-amber-800 border-amber-200';
+                  const typeLabel =
+                    item.type === 'PURCHASE'
+                      ? 'Purchase'
+                      : item.type === 'PAYMENT'
+                      ? 'Payment'
+                      : item.type === 'DEBIT_NOTE'
+                      ? 'Return'
+                      : 'Opening';
+                  const modeLower = item.paymentMode.toLowerCase();
+                  const modeClass = modeLower.includes('credit')
+                    ? 'bg-amber-100 text-amber-900 border-amber-300'
+                    : modeLower.includes('cash')
+                    ? 'bg-emerald-100 text-emerald-800 border-emerald-200'
+                    : modeLower.includes('advance')
+                    ? 'bg-teal-100 text-teal-800 border-teal-200'
+                    : 'bg-sky-100 text-sky-800 border-sky-200';
+
+                  return (
+                    <tr key={item.id} className="hover:bg-slate-50/80 align-top">
+                      <td className="py-2 px-2 font-mono-code text-slate-600 whitespace-nowrap">
+                        {item.date || '—'}
+                      </td>
+                      <td className="py-2 px-2 max-w-[160px]">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const target = supplierSummaries.find(
+                              (s) => s.supplier.id === item.supplierId
+                            );
+                            if (target) handleOpenLedger(target, false);
+                          }}
+                          className="text-left font-bold text-indigo-800 hover:underline leading-tight block cursor-pointer"
+                          title={`Open ledger for ${item.supplierName}`}
+                        >
+                          {item.supplierName}
+                        </button>
+                        <div className="text-[9px] font-mono-code text-slate-400">
+                          {item.supplierCode}
+                        </div>
+                      </td>
+                      <td className="py-2 px-2 font-mono-code whitespace-nowrap">
+                        <div className="font-bold text-slate-800">{item.refNo}</div>
+                        {item.invoiceNo && (
+                          <div className="text-[9px] text-slate-500">Inv: {item.invoiceNo}</div>
+                        )}
+                      </td>
+                      <td className="py-2 px-1.5 text-center whitespace-nowrap">
+                        <span
+                          className={`inline-block px-1.5 py-0.5 rounded border text-[8.5px] font-black uppercase ${badgeClass}`}
+                        >
+                          {typeLabel}
+                        </span>
+                      </td>
+                      <td className="py-2 px-2 text-slate-700 max-w-[260px] break-words">
+                        {item.particulars}
+                      </td>
+                      <td className="py-2 px-1.5 text-center whitespace-nowrap">
+                        <span
+                          className={`inline-block px-1.5 py-0.5 rounded border text-[8.5px] font-bold ${modeClass}`}
+                        >
+                          {item.paymentMode}
+                        </span>
+                      </td>
+                      <td className="py-2 px-2 text-right font-mono-code font-bold text-slate-900 whitespace-nowrap tabular-nums">
+                        {item.billCredit > 0 ? fmtCurrency(item.billCredit) : '—'}
+                      </td>
+                      <td className="py-2 px-2 text-right font-mono-code font-bold text-emerald-700 whitespace-nowrap tabular-nums">
+                        {item.paidDebit > 0 ? fmtCurrency(item.paidDebit) : '—'}
+                      </td>
+                      <td className="py-2 px-2 text-right font-mono-code font-extrabold whitespace-nowrap tabular-nums">
+                        {item.companyRunningBalance > 0 ? (
+                          <span className="text-amber-700">
+                            {fmtCurrency(item.companyRunningBalance)} Pay
+                          </span>
+                        ) : item.companyRunningBalance < 0 ? (
+                          <span className="text-teal-700">
+                            {fmtCurrency(Math.abs(item.companyRunningBalance))} Adv
+                          </span>
+                        ) : (
+                          <span className="text-slate-400">₹0.00</span>
+                        )}
                       </td>
                     </tr>
                   );
@@ -831,6 +1688,16 @@ export const SupplierMasterManager: React.FC<SupplierMasterManagerProps> = ({
               </div>
 
               <div className="flex items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => printSupplierStatementPdf(selectedSummary, historyFilter)}
+                  disabled={filteredHistory.length === 0}
+                  className="px-3 py-1.5 rounded-xl bg-blue-600 hover:bg-blue-500 disabled:bg-slate-700 disabled:text-slate-400 text-white text-xs font-bold flex items-center gap-1.5 transition-colors cursor-pointer disabled:cursor-not-allowed"
+                  title="Print or save this company statement as A4 Landscape PDF"
+                >
+                  <Printer className="w-3.5 h-3.5" />
+                  <span>Print / PDF</span>
+                </button>
                 <button
                   type="button"
                   onClick={() => setShowPayForm((prev) => !prev)}
@@ -1128,32 +1995,43 @@ export const SupplierMasterManager: React.FC<SupplierMasterManagerProps> = ({
                   <h4 className="font-extrabold text-xs text-slate-800 uppercase tracking-wider">
                     Complete Purchase &amp; Payment History ({filteredHistory.length} entries)
                   </h4>
-                  <div className="inline-flex items-center bg-white p-0.5 rounded-lg border border-slate-200">
-                    {(
-                      [
-                        { id: 'ALL', label: 'All Entries' },
-                        { id: 'PURCHASE', label: `Purchases (${selectedSummary.purchaseCount})` },
-                        { id: 'PAYMENT', label: `Payments (${selectedSummary.paymentCount})` },
-                        { id: 'DEBIT_NOTE', label: `Returns (${selectedSummary.returnCount})` },
-                      ] as const
-                    ).map((tab) => (
-                      <button
-                        key={tab.id}
-                        type="button"
-                        onClick={() => setHistoryFilter(tab.id)}
-                        className={`px-2.5 py-1 rounded-md text-[11px] font-bold transition-colors cursor-pointer ${
-                          historyFilter === tab.id
-                            ? 'bg-slate-900 text-white'
-                            : 'text-slate-600 hover:text-slate-900'
-                        }`}
-                      >
-                        {tab.label}
-                      </button>
-                    ))}
+                  <div className="flex flex-wrap items-center gap-2">
+                    <div className="inline-flex items-center bg-white p-0.5 rounded-lg border border-slate-200">
+                      {(
+                        [
+                          { id: 'ALL', label: 'All Entries' },
+                          { id: 'PURCHASE', label: `Purchases (${selectedSummary.purchaseCount})` },
+                          { id: 'PAYMENT', label: `Payments (${selectedSummary.paymentCount})` },
+                          { id: 'DEBIT_NOTE', label: `Returns (${selectedSummary.returnCount})` },
+                        ] as const
+                      ).map((tab) => (
+                        <button
+                          key={tab.id}
+                          type="button"
+                          onClick={() => setHistoryFilter(tab.id)}
+                          className={`px-2.5 py-1 rounded-md text-[11px] font-bold transition-colors cursor-pointer ${
+                            historyFilter === tab.id
+                              ? 'bg-slate-900 text-white'
+                              : 'text-slate-600 hover:text-slate-900'
+                          }`}
+                        >
+                          {tab.label}
+                        </button>
+                      ))}
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => printSupplierStatementPdf(selectedSummary, historyFilter)}
+                      disabled={filteredHistory.length === 0}
+                      className="px-2.5 py-1 rounded-lg bg-slate-900 hover:bg-slate-800 disabled:bg-slate-300 text-white text-[11px] font-bold flex items-center gap-1 transition-colors cursor-pointer disabled:cursor-not-allowed"
+                    >
+                      <Printer className="w-3.5 h-3.5" />
+                      <span>Print / PDF ({filteredHistory.length})</span>
+                    </button>
                   </div>
                 </div>
 
-                <div className="overflow-x-auto max-h-80 overflow-y-auto">
+                <div className="overflow-x-auto max-h-[420px] overflow-y-auto">
                   <table className="w-full text-left text-xs">
                     <thead className="bg-slate-100/80 text-slate-600 font-bold uppercase text-[10px] sticky top-0">
                       <tr>

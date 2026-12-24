@@ -33,6 +33,11 @@ import {
 } from '../types';
 import { exportGstAnalysisToCsv, GstSlabSummaryExportRow } from '../utils/csvExporter';
 import { getIstDateStr, getIstMonthRange } from '../utils/dateUtils';
+import {
+  getEffectivePurchaseGst,
+  getPurchaseGstSplit,
+  getPurchaseBaseAmount,
+} from '../utils/supplierLedger';
 import { CashDrawerBalanceBanner, useCashDrawerGuard } from './CashDrawerGuardContext';
 
 interface GstAnalysisManagerProps {
@@ -374,24 +379,23 @@ export const GstAnalysisManager: React.FC<GstAnalysisManagerProps> = ({
     );
     const totalSalesGross = r2(periodInvoices.reduce((s, inv) => s + inv.grandTotal, 0));
 
-    const periodInputHalfGst = r2(
-      periodPurchases.reduce((s, tx) => s + r2(Number(tx.totalGstAmount || 0) / 2), 0)
+    const grossPeriodInputCgst = r2(
+      periodPurchases.reduce((s, tx) => s + getPurchaseGstSplit(tx).cgst, 0)
     );
-    const periodInputCgst = r2(Math.max(0, periodInputHalfGst - debitNoteCgst));
-    const periodInputSgst = r2(Math.max(0, periodInputHalfGst - debitNoteSgst));
+    const grossPeriodInputSgst = r2(
+      periodPurchases.reduce((s, tx) => s + getPurchaseGstSplit(tx).sgst, 0)
+    );
+    const periodInputCgst = r2(Math.max(0, grossPeriodInputCgst - debitNoteCgst));
+    const periodInputSgst = r2(Math.max(0, grossPeriodInputSgst - debitNoteSgst));
     const periodInputTotal = r2(periodInputCgst + periodInputSgst);
     const purchaseTaxableBase = r2(
-      periodPurchases.reduce((s, tx) => {
-        const txGst = Number(tx.totalGstAmount || 0);
-        const txBase =
-          Number(tx.baseAmount || 0) > 0
-            ? Number(tx.baseAmount || 0)
-            : Math.max(0, Number(tx.totalAmount || 0) - txGst);
-        return s + txBase;
-      }, 0)
+      periodPurchases.reduce((s, tx) => s + getPurchaseBaseAmount(tx), 0)
     );
     const totalPurchaseInclGst = r2(
-      periodPurchases.reduce((s, tx) => s + Number(tx.totalAmount || 0), 0)
+      periodPurchases.reduce(
+        (s, tx) => s + getPurchaseBaseAmount(tx) + getEffectivePurchaseGst(tx),
+        0
+      )
     );
 
     // Section 49(5) CGST Act 2017: CGST ITC offsets ONLY Output CGST; SGST ITC offsets ONLY Output SGST
@@ -491,13 +495,8 @@ export const GstAnalysisManager: React.FC<GstAnalysisManagerProps> = ({
         tx.gstPercent !== undefined && tx.gstPercent !== null && Number.isFinite(Number(tx.gstPercent))
           ? Number(tx.gstPercent)
           : Number(prod?.gstPercent || 0);
-      const gst = Number(tx.totalGstAmount || 0);
-      const cgst = tx.cgstAmount !== undefined ? Number(tx.cgstAmount) : gst / 2;
-      const sgst = tx.sgstAmount !== undefined ? Number(tx.sgstAmount) : gst / 2;
-      const base =
-        Number(tx.baseAmount || 0) > 0
-          ? Number(tx.baseAmount || 0)
-          : Math.max(0, Number(tx.totalAmount || 0) - gst);
+      const { total: gst, cgst, sgst } = getPurchaseGstSplit(tx);
+      const base = getPurchaseBaseAmount(tx);
 
       const slab = getSlab(rate);
       slab.purchaseTaxableBase = r2(slab.purchaseTaxableBase + base);
@@ -773,11 +772,8 @@ export const GstAnalysisManager: React.FC<GstAnalysisManagerProps> = ({
 
     periodPurchases.forEach((tx) => {
       const row = getEntry(tx.productId);
-      const gst = Number(tx.totalGstAmount || 0);
-      const base =
-        Number(tx.baseAmount || 0) > 0
-          ? Number(tx.baseAmount || 0)
-          : Math.max(0, Number(tx.totalAmount || 0) - gst);
+      const gst = getEffectivePurchaseGst(tx);
+      const base = getPurchaseBaseAmount(tx);
       row.purchasedQty += Number(tx.addedQuantity || 0);
       row.purchaseBase = r2(row.purchaseBase + base);
       row.inputGst = r2(row.inputGst + gst);
@@ -1556,13 +1552,8 @@ export const GstAnalysisManager: React.FC<GstAnalysisManagerProps> = ({
                 </thead>
                 <tbody className="divide-y divide-slate-100">
                   {filteredInputPurchases.map((tx) => {
-                    const gst = Number(tx.totalGstAmount || 0);
-                    const cgst = tx.cgstAmount !== undefined ? Number(tx.cgstAmount) : gst / 2;
-                    const sgst = tx.sgstAmount !== undefined ? Number(tx.sgstAmount) : gst / 2;
-                    const base =
-                      Number(tx.baseAmount || 0) > 0
-                        ? Number(tx.baseAmount || 0)
-                        : Math.max(0, Number(tx.totalAmount || 0) - gst);
+                    const { total: gst, cgst, sgst } = getPurchaseGstSplit(tx);
+                    const base = getPurchaseBaseAmount(tx);
                     return (
                       <tr key={tx.id} className="hover:bg-slate-50/70">
                         <td className="px-4 py-2.5 font-mono-code font-bold text-slate-900">

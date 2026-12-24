@@ -1,5 +1,6 @@
 import { SaleTransactionItem, PurchaseTransaction } from '../types';
 import { getIstDateStr } from './dateUtils';
+import { getPurchaseGstSplit, getPurchaseBaseAmount } from './supplierLedger';
 
 export function exportLedgerToCsv(ledger: SaleTransactionItem[], societyName = 'Deganga CADPFSCS Ltd'): void {
   // Title row
@@ -291,11 +292,11 @@ export function exportPurchaseTransactionsToCsv(
       Number(tx.newStock || 0).toFixed(3),
       Number(tx.purchasePrice || 0).toFixed(2),
       `${Number(tx.gstPercent || 0)}%`,
-      Number(tx.baseAmount || 0).toFixed(2),
-      Number(tx.cgstAmount || 0).toFixed(2),
-      Number(tx.sgstAmount || 0).toFixed(2),
-      Number(tx.totalGstAmount || 0).toFixed(2),
-      Number(tx.totalAmount || 0).toFixed(2),
+      getPurchaseBaseAmount(tx).toFixed(2),
+      getPurchaseGstSplit(tx).cgst.toFixed(2),
+      getPurchaseGstSplit(tx).sgst.toFixed(2),
+      getPurchaseGstSplit(tx).total.toFixed(2),
+      (getPurchaseBaseAmount(tx) + getPurchaseGstSplit(tx).total).toFixed(2),
       commAmt.toFixed(2),
       `"${commModeLabel}"`,
       netPay.toFixed(2),

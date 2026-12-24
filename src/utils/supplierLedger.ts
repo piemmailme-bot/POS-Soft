@@ -229,12 +229,62 @@ function matchesSupplierIdOrName(
   return false;
 }
 
+export function hasValidManualGst(tx: Pick<PurchaseTransaction, 'isManualGst' | 'manualGstPaid'>): boolean {
+  if (!tx.isManualGst) return false;
+  const raw = tx.manualGstPaid;
+  if (raw === undefined || raw === null || String(raw).trim() === '') return false;
+  const num = Number(raw);
+  return Number.isFinite(num) && num >= 0;
+}
+
+export function getEffectivePurchaseGst(
+  tx: Pick<PurchaseTransaction, 'isManualGst' | 'manualGstPaid' | 'totalGstAmount'>
+): number {
+  return hasValidManualGst(tx)
+    ? r2(Number(tx.manualGstPaid))
+    : r2(Number(tx.totalGstAmount || 0));
+}
+
+export function getPurchaseGstSplit(
+  tx: Pick<
+    PurchaseTransaction,
+    'isManualGst' | 'manualGstPaid' | 'totalGstAmount' | 'cgstAmount' | 'sgstAmount'
+  >
+): { total: number; cgst: number; sgst: number } {
+  const total = getEffectivePurchaseGst(tx);
+  const hasStoredCgst =
+    tx.cgstAmount !== undefined &&
+    tx.cgstAmount !== null &&
+    Number.isFinite(Number(tx.cgstAmount)) &&
+    Number(tx.cgstAmount) >= 0;
+  const hasStoredSgst =
+    tx.sgstAmount !== undefined &&
+    tx.sgstAmount !== null &&
+    Number.isFinite(Number(tx.sgstAmount)) &&
+    Number(tx.sgstAmount) >= 0;
+  if (hasStoredCgst && hasStoredSgst) {
+    const c = r2(Number(tx.cgstAmount));
+    const s = r2(Number(tx.sgstAmount));
+    if (Math.abs(r2(c + s) - total) < 0.001) {
+      return { total, cgst: c, sgst: s };
+    }
+  }
+  const cgst = r2(total / 2);
+  const sgst = r2(total - cgst);
+  return { total, cgst, sgst };
+}
+
+export function getPurchaseBaseAmount(
+  tx: Pick<PurchaseTransaction, 'baseAmount' | 'totalAmount' | 'totalGstAmount'>
+): number {
+  const rawBase = Number(tx.baseAmount || 0);
+  if (Number.isFinite(rawBase) && rawBase > 0) return r2(rawBase);
+  return r2(Math.max(0, Number(tx.totalAmount || 0) - Number(tx.totalGstAmount || 0)));
+}
+
 function getPurchaseTotal(tx: PurchaseTransaction): number {
-  const txGst = Number(tx.totalGstAmount || 0);
-  const txBase =
-    Number(tx.baseAmount || 0) > 0
-      ? Number(tx.baseAmount || 0)
-      : Math.max(0, Number(tx.totalAmount || 0) - txGst);
+  const txGst = getEffectivePurchaseGst(tx);
+  const txBase = getPurchaseBaseAmount(tx);
   return r2(txBase + txGst);
 }
 

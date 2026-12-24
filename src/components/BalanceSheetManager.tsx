@@ -40,7 +40,11 @@ import {
 } from '../types';
 import { exportBalanceSheetToCsv, BalanceSheetDayRow } from '../utils/csvExporter';
 import { getIstDateStr, getIstDateOffsetStr, getIstMonthRange } from '../utils/dateUtils';
-import { isSupplierCommissionVoucher } from '../utils/supplierLedger';
+import {
+  isSupplierCommissionVoucher,
+  getEffectivePurchaseGst,
+  getPurchaseGstSplit,
+} from '../utils/supplierLedger';
 import { isDrawerTopUpVoucher } from '../utils/cashDrawer';
 import { FixedAssetRegisterManager } from './FixedAssetRegisterManager';
 import { CashDrawerBalanceBanner, useCashDrawerGuard } from './CashDrawerGuardContext';
@@ -110,12 +114,8 @@ const r2 = (n: number): number => Number((Number.isFinite(n) ? n : 0).toFixed(2)
 const fmt = (n: number): string =>
   n.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 
-// Balance Sheet ONLY: when a manual Total GST Paid amount is entered during purchase,
-// reflect it here while other modules (POS, GST Analysis, Purchase Summary) keep standard auto GST.
-const getBsPurchaseGst = (tx: PurchaseTransaction): number =>
-  tx.isManualGst && tx.manualGstPaid !== undefined && Number.isFinite(Number(tx.manualGstPaid))
-    ? Number(tx.manualGstPaid)
-    : Number(tx.totalGstAmount || 0);
+// Single canonical Input GST per purchase invoice (honors manualGstPaid across all modules).
+const getBsPurchaseGst = (tx: PurchaseTransaction): number => getEffectivePurchaseGst(tx);
 
 const extractDatePart = (dateStr?: string): string => {
   if (!dateStr) return '';
@@ -242,10 +242,12 @@ export const BalanceSheetManager: React.FC<BalanceSheetManagerProps> = ({
     return Array.from(set).sort().reverse();
   }, [activeLedger, activePurchases, gstPayments, accountVouchers, todayStr]);
 
-  const [periodMode, setPeriodMode] = useState<'DAY' | 'RANGE'>('DAY');
+  // Default Balance Sheet to All Time (cumulative "As on Date") so all purchases,
+  // manual Input GST ITC, supplier bills, and advances appear immediately without hiding prior dates.
+  const [periodMode, setPeriodMode] = useState<'DAY' | 'RANGE'>('RANGE');
   const [selectedDay, setSelectedDay] = useState<string>(todayStr);
-  const [rangeStart, setRangeStart] = useState<string>(thisMonthStartStr);
-  const [rangeEnd, setRangeEnd] = useState<string>(todayStr);
+  const [rangeStart, setRangeStart] = useState<string>('');
+  const [rangeEnd, setRangeEnd] = useState<string>('');
 
   const [openingCashFloat, setOpeningCashFloat] = useState<number>(() => {
     if (adminSettings?.openingCashBalance !== undefined) {
@@ -706,6 +708,25 @@ export const BalanceSheetManager: React.FC<BalanceSheetManagerProps> = ({
     });
   }, [activePurchases, effectiveStart, effectiveEnd]);
 
+  // Track purchases recorded strictly before the active filter start date so users
+  // immediately see when a Day/Range filter is hiding earlier manual Input GST ITC or credit bills.
+  const priorPurchaseStats = useMemo(() => {
+    if (!effectiveStart) {
+      return { count: 0, manualCount: 0, totalGst: 0 };
+    }
+    let count = 0;
+    let manualCount = 0;
+    let totalGst = 0;
+    activePurchases.forEach((tx) => {
+      const d = extractDatePart(tx.purchaseDate);
+      if (!d || d >= effectiveStart) return;
+      count += 1;
+      if (tx.isManualGst) manualCount += 1;
+      totalGst += getBsPurchaseGst(tx);
+    });
+    return { count, manualCount, totalGst: r2(totalGst) };
+  }, [activePurchases, effectiveStart]);
+
   const periodGstPayments = useMemo(() => {
     return gstPayments.filter((gp) => {
       const d = extractDatePart(gp.paymentDate);
@@ -791,6 +812,9 @@ export const BalanceSheetManager: React.FC<BalanceSheetManagerProps> = ({
       let generalSupplierCreditBills = 0;
       let generalSupplierPaid = 0;
       let generalSupplierReturns = 0;
+      let generalMemberCreditBills = 0;
+      let generalMemberPaid = 0;
+      let generalMemberReturns = 0;
 
       // 1. Credit Purchases (respects purchaseSettlementMode just like Balance Sheet accounts)
       if (purchaseSettlementMode === 'CREDIT') {
@@ -832,6 +856,8 @@ export const BalanceSheetManager: React.FC<BalanceSheetManagerProps> = ({
         if (matchedId && byId.has(matchedId)) {
           const entry = byId.get(matchedId)!;
           entry.creditBills = r2(entry.creditBills + inv.creditPortion);
+        } else {
+          generalMemberCreditBills = r2(generalMemberCreditBills + inv.creditPortion);
         }
       });
 
@@ -856,6 +882,8 @@ export const BalanceSheetManager: React.FC<BalanceSheetManagerProps> = ({
           if (matchedId && byId.has(matchedId)) {
             const entry = byId.get(matchedId)!;
             entry.settled = r2(entry.settled + amt);
+          } else {
+            generalMemberPaid = r2(generalMemberPaid + amt);
           }
         }
       });
@@ -883,18 +911,41 @@ export const BalanceSheetManager: React.FC<BalanceSheetManagerProps> = ({
           if (matchedId && byId.has(matchedId)) {
             const entry = byId.get(matchedId)!;
             entry.returns = r2(entry.returns + tot);
+          } else {
+            generalMemberReturns = r2(generalMemberReturns + tot);
           }
         }
       });
 
       let totalSupplierDue = 0;
+      let totalSupplierAdvance = 0;
       let totalMemberDue = 0;
+      let totalMemberAdvance = 0;
+      const supplierDueBreakdown: { id: string; name: string; amount: number }[] = [];
+      const supplierAdvanceBreakdown: { id: string; name: string; amount: number }[] = [];
+      const memberAdvanceBreakdown: { id: string; name: string; amount: number }[] = [];
 
       partyAccounts.forEach((p) => {
         const entry = byId.get(p.id)!;
         entry.netDue = r2(entry.opening + entry.creditBills - entry.settled - entry.returns);
-        if (p.partyType === 'SUPPLIER') totalSupplierDue = r2(totalSupplierDue + Math.max(0, entry.netDue));
-        else totalMemberDue = r2(totalMemberDue + Math.max(0, entry.netDue));
+        if (p.partyType === 'SUPPLIER') {
+          if (entry.netDue > 0) {
+            totalSupplierDue = r2(totalSupplierDue + entry.netDue);
+            supplierDueBreakdown.push({ id: p.id, name: p.name, amount: entry.netDue });
+          } else if (entry.netDue < 0) {
+            const adv = r2(Math.abs(entry.netDue));
+            totalSupplierAdvance = r2(totalSupplierAdvance + adv);
+            supplierAdvanceBreakdown.push({ id: p.id, name: p.name, amount: adv });
+          }
+        } else {
+          if (entry.netDue > 0) {
+            totalMemberDue = r2(totalMemberDue + entry.netDue);
+          } else if (entry.netDue < 0) {
+            const adv = r2(Math.abs(entry.netDue));
+            totalMemberAdvance = r2(totalMemberAdvance + adv);
+            memberAdvanceBreakdown.push({ id: p.id, name: p.name, amount: adv });
+          }
+        }
       });
 
       const generalSupplierNetDue = r2(
@@ -902,6 +953,34 @@ export const BalanceSheetManager: React.FC<BalanceSheetManagerProps> = ({
       );
       if (generalSupplierNetDue > 0) {
         totalSupplierDue = r2(totalSupplierDue + generalSupplierNetDue);
+        supplierDueBreakdown.push({
+          id: '__general_supplier__',
+          name: 'General / Unassigned Supplier',
+          amount: generalSupplierNetDue,
+        });
+      } else if (generalSupplierNetDue < 0) {
+        const adv = r2(Math.abs(generalSupplierNetDue));
+        totalSupplierAdvance = r2(totalSupplierAdvance + adv);
+        supplierAdvanceBreakdown.push({
+          id: '__general_supplier__',
+          name: 'General / Unassigned Supplier',
+          amount: adv,
+        });
+      }
+
+      const generalMemberNetDue = r2(
+        generalMemberCreditBills - generalMemberPaid - generalMemberReturns
+      );
+      if (generalMemberNetDue > 0) {
+        totalMemberDue = r2(totalMemberDue + generalMemberNetDue);
+      } else if (generalMemberNetDue < 0) {
+        const adv = r2(Math.abs(generalMemberNetDue));
+        totalMemberAdvance = r2(totalMemberAdvance + adv);
+        memberAdvanceBreakdown.push({
+          id: '__general_member__',
+          name: 'General / Unassigned Member',
+          amount: adv,
+        });
       }
 
       return {
@@ -913,7 +992,12 @@ export const BalanceSheetManager: React.FC<BalanceSheetManagerProps> = ({
         generalSupplierReturns,
         generalSupplierNetDue,
         totalSupplierDue,
+        totalSupplierAdvance,
         totalMemberDue,
+        totalMemberAdvance,
+        supplierDueBreakdown,
+        supplierAdvanceBreakdown,
+        memberAdvanceBreakdown,
       };
     };
 
@@ -925,6 +1009,7 @@ export const BalanceSheetManager: React.FC<BalanceSheetManagerProps> = ({
       allTimeById: allTimeResult.byId,
       allTimeGeneralSupplierNetDue: allTimeResult.generalSupplierNetDue,
       allTimeTotalSupplierDue: allTimeResult.totalSupplierDue,
+      allTimeTotalSupplierAdvance: allTimeResult.totalSupplierAdvance,
     };
   }, [
     partyAccounts,
@@ -1029,16 +1114,17 @@ export const BalanceSheetManager: React.FC<BalanceSheetManagerProps> = ({
       }, 0)
     );
     const manualGstEntryCount = periodPurchases.filter(
-      (tx) => tx.isManualGst && tx.manualGstPaid !== undefined
+      (tx) => Boolean(tx.isManualGst)
     ).length;
     const grossInputGst = r2(
       periodPurchases.reduce((sum, tx) => sum + getBsPurchaseGst(tx), 0)
     );
-    const grossInputHalfGst = r2(
-      periodPurchases.reduce((sum, tx) => sum + r2(getBsPurchaseGst(tx) / 2), 0)
+    const grossInputCgst = r2(
+      periodPurchases.reduce((sum, tx) => sum + getPurchaseGstSplit(tx).cgst, 0)
     );
-    const grossInputCgst = grossInputHalfGst;
-    const grossInputSgst = grossInputHalfGst;
+    const grossInputSgst = r2(
+      periodPurchases.reduce((sum, tx) => sum + getPurchaseGstSplit(tx).sgst, 0)
+    );
     const purchaseTotalInclGst = r2(grossPurchaseBase + grossInputGst);
 
     const purchaseBase = r2(grossPurchaseBase - purchaseReturnBase);
@@ -1318,7 +1404,7 @@ export const BalanceSheetManager: React.FC<BalanceSheetManagerProps> = ({
         contraBankToCash +
         purchaseReturnCash
     );
-    const bankReceiptsTotal = r2(
+    const rawBankReceiptsTotal = r2(
       openingBankBalance +
         upiSales +
         otherIncomeBank +
@@ -1342,6 +1428,12 @@ export const BalanceSheetManager: React.FC<BalanceSheetManagerProps> = ({
         contraBankToCash +
         salesReturnBank
     );
+
+    // Bank is not directly linked: assume any excess of Bank/UPI payments over recorded receipts
+    // is available/deposited into the bank and show the matching deposit on the opposite (Capital) side.
+    const rawBankBalance = r2(rawBankReceiptsTotal - bankPaymentsOut);
+    const assumedBankDeposit = rawBankBalance < 0 ? r2(Math.abs(rawBankBalance)) : 0;
+    const bankReceiptsTotal = r2(rawBankReceiptsTotal + assumedBankDeposit);
 
     const cashInHand = r2(cashReceiptsTotal - cashPaymentsOut);
     const bankUpiBalance = r2(bankReceiptsTotal - bankPaymentsOut);
@@ -1367,22 +1459,15 @@ export const BalanceSheetManager: React.FC<BalanceSheetManagerProps> = ({
     const supplierPaymentsTotal = r2(supplierPaidCash + supplierPaidBank);
     const memberReceiptsTotal = r2(memberReceivedCash + memberReceivedBank);
 
-    const rawCreditors = r2(
-      openingCreditors -
-        openingSupplierAdvances +
-        creditPurchasesInclGst -
-        supplierPaymentsTotal -
-        supplierCommissionLedger -
-        purchaseReturnCreditLedger
-    );
-    const sundryCreditors = rawCreditors > 0 ? rawCreditors : 0;
-    const supplierAdvancesAsset = rawCreditors < 0 ? r2(Math.abs(rawCreditors)) : 0;
+    // Per-party Indian Accounting separation (never net Supplier A's advance against Supplier B's payable)
+    // Double-entry invariant: sundryCreditors - supplierAdvancesAsset === rawCreditors
+    const sundryCreditors = partyLedgerSummary.totalSupplierDue;
+    const supplierAdvancesAsset = partyLedgerSummary.totalSupplierAdvance;
 
-    const rawDebtors = r2(
-      openingDebtors + creditSales - memberReceiptsTotal - salesReturnCreditLedger
-    );
-    const sundryDebtors = rawDebtors > 0 ? rawDebtors : 0;
-    const memberAdvancesLiability = rawDebtors < 0 ? r2(Math.abs(rawDebtors)) : 0;
+    // Same per-party separation for Members / Sundry Debtors vs Member Advances
+    // Double-entry invariant: sundryDebtors - memberAdvancesLiability === rawDebtors
+    const sundryDebtors = partyLedgerSummary.totalMemberDue;
+    const memberAdvancesLiability = partyLedgerSummary.totalMemberAdvance;
 
     // Separate Statutory CGST & SGST Ledgers (Section 49(5) CGST Act 2017 — no cross-utilization between CGST & SGST)
     const openingCgstItc = r2(Math.max(0, Number(adminSettings?.openingCgstItc || 0)));
@@ -1412,7 +1497,9 @@ export const BalanceSheetManager: React.FC<BalanceSheetManagerProps> = ({
         openingSgstItc -
         openingCreditors
     );
-    const closingCapitalFund = r2(openingCapitalFund + drawerCashTopUp + netProfit);
+    const closingCapitalFund = r2(
+      openingCapitalFund + drawerCashTopUp + assumedBankDeposit + netProfit
+    );
 
     const totalCurrentLiabilities = r2(
       sundryCreditors + memberAdvancesLiability + netCgstPayable + netSgstPayable
@@ -1449,6 +1536,16 @@ export const BalanceSheetManager: React.FC<BalanceSheetManagerProps> = ({
               category: 'Capital & Reserves',
               debit: 0,
               credit: drawerCashTopUp,
+            },
+          ]
+        : []),
+      ...(assumedBankDeposit > 0
+        ? [
+            {
+              head: 'Deposited to Bank / Funds Available (Assumed — Bank Not Linked)',
+              category: 'Capital & Reserves',
+              debit: 0,
+              credit: assumedBankDeposit,
             },
           ]
         : []),
@@ -1627,6 +1724,8 @@ export const BalanceSheetManager: React.FC<BalanceSheetManagerProps> = ({
       memberReceivedCash,
       memberReceivedBank,
       drawerCashTopUp,
+      rawBankReceiptsTotal,
+      assumedBankDeposit,
       salesReturnCash,
       salesReturnBank,
       purchaseReturnCash,
@@ -1688,6 +1787,7 @@ export const BalanceSheetManager: React.FC<BalanceSheetManagerProps> = ({
     purchaseSettlementMode,
     adminSettings?.openingCgstItc,
     adminSettings?.openingSgstItc,
+    partyLedgerSummary,
   ]);
 
   // Chronological Cash & Bank Book Ledger Entries (Sales + Other Income + Purchases + Expenses + Govt PMT-06)
@@ -1915,15 +2015,15 @@ export const BalanceSheetManager: React.FC<BalanceSheetManagerProps> = ({
       if (!d) return;
       const row = getOrCreate(d);
       const txAutoGst = Number(tx.totalGstAmount || 0);
-      const txGst = getBsPurchaseGst(tx);
-      const txHalfGst = r2(txGst / 2);
+      const txSplit = getPurchaseGstSplit(tx);
+      const txGst = txSplit.total;
       const txBase =
         Number(tx.baseAmount || 0) > 0
           ? Number(tx.baseAmount || 0)
           : Math.max(0, Number(tx.totalAmount || 0) - txAutoGst);
       row.purchasesBase = r2(row.purchasesBase + txBase);
-      row.purchasesCgst = r2(row.purchasesCgst + txHalfGst);
-      row.purchasesSgst = r2(row.purchasesSgst + txHalfGst);
+      row.purchasesCgst = r2(row.purchasesCgst + txSplit.cgst);
+      row.purchasesSgst = r2(row.purchasesSgst + txSplit.sgst);
       row.purchasesGst = r2(row.purchasesGst + txGst);
       row.purchaseCount += 1;
     });
@@ -2031,9 +2131,8 @@ export const BalanceSheetManager: React.FC<BalanceSheetManagerProps> = ({
       setRangeStart(start);
       setRangeEnd(end);
     } else {
-      const oldest = activeDates[activeDates.length - 1] || todayStr;
-      setRangeStart(oldest);
-      setRangeEnd(todayStr);
+      setRangeStart('');
+      setRangeEnd('');
     }
   };
 
@@ -2274,7 +2373,11 @@ export const BalanceSheetManager: React.FC<BalanceSheetManagerProps> = ({
                 <button
                   type="button"
                   onClick={() => applyRangePreset('ALL_TIME')}
-                  className="px-3 py-1.5 rounded-lg text-xs font-bold bg-white border border-slate-300 text-slate-700 hover:bg-slate-50 whitespace-nowrap shrink-0 cursor-pointer"
+                  className={`px-3 py-1.5 rounded-lg text-xs font-bold border transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                    periodMode === 'RANGE' && !rangeStart && !rangeEnd
+                      ? 'bg-emerald-600 text-white border-emerald-600'
+                      : 'bg-white border-slate-300 text-slate-700 hover:bg-slate-50'
+                  }`}
                 >
                   All Time
                 </button>
@@ -2334,6 +2437,30 @@ export const BalanceSheetManager: React.FC<BalanceSheetManagerProps> = ({
             )}
           </div>
         </div>
+
+        {priorPurchaseStats.count > 0 && (
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl bg-amber-50 border border-amber-200 px-3.5 py-2 text-xs text-amber-900 print:hidden">
+            <div className="flex items-center gap-2 min-w-0">
+              <AlertTriangle className="w-3.5 h-3.5 text-amber-600 shrink-0" />
+              <span>
+                Date filter excludes <strong>{priorPurchaseStats.count}</strong> earlier purchase{' '}
+                {priorPurchaseStats.count === 1 ? 'bill' : 'bills'} with{' '}
+                <strong className="font-mono-code">₹{fmt(priorPurchaseStats.totalGst)}</strong> Input GST
+                {priorPurchaseStats.manualCount > 0
+                  ? ` (incl. ${priorPurchaseStats.manualCount} manual GST)`
+                  : ''}{' '}
+                recorded before <span className="font-mono-code font-bold">{effectiveStart}</span>.
+              </span>
+            </div>
+            <button
+              type="button"
+              onClick={() => applyRangePreset('ALL_TIME')}
+              className="px-2.5 py-1 rounded-lg bg-amber-600 hover:bg-amber-700 text-white text-[11px] font-bold whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              Show All Time
+            </button>
+          </div>
+        )}
 
         {/* Statement Selector Tabs */}
         <div className="pt-3 border-t border-slate-100 flex flex-wrap items-center gap-2">
@@ -2561,7 +2688,7 @@ export const BalanceSheetManager: React.FC<BalanceSheetManagerProps> = ({
                     <div>
                       <div className="font-semibold text-slate-900">To Stock Purchases (Without GST)</div>
                       <div className="text-xs text-slate-500 font-mono-code">
-                        {periodPurchases.length} purchase {periodPurchases.length === 1 ? 'entry' : 'entries'} · Total GST Paid ₹{accounts.inputGst.toFixed(2)} (CGST ₹{accounts.inputCgst.toFixed(2)} + SGST ₹{accounts.inputSgst.toFixed(2)})
+                        {periodPurchases.length} purchase {periodPurchases.length === 1 ? 'entry' : 'entries'} · Total GST Paid ₹{accounts.inputGst.toFixed(2)} (CGST ₹{accounts.inputCgst.toFixed(2)} + SGST ₹{accounts.inputSgst.toFixed(2)}){accounts.manualGstEntryCount > 0 ? ` · incl. ${accounts.manualGstEntryCount} manual` : ''}
                       </div>
                     </div>
                     <div className="font-mono-code tabular-nums font-bold text-slate-900 shrink-0">
@@ -3085,6 +3212,20 @@ export const BalanceSheetManager: React.FC<BalanceSheetManagerProps> = ({
                         </td>
                       </tr>
                     )}
+                    {accounts.assumedBankDeposit > 0 && (
+                      <tr className="bg-sky-50/50">
+                        <td className="px-4 py-3 font-sans">
+                          <div className="font-semibold text-sky-950">To Deposited to Bank (Assumed Funds)</div>
+                          <div className="text-[11px] text-sky-700">
+                            Bank not directly linked · assumed deposited to cover outflows
+                          </div>
+                        </td>
+                        <td className="px-3 py-3 text-right text-slate-400">—</td>
+                        <td className="px-4 py-3 text-right font-bold text-sky-800">
+                          ₹{fmt(accounts.assumedBankDeposit)}
+                        </td>
+                      </tr>
+                    )}
                   </tbody>
                 </table>
               </div>
@@ -3397,6 +3538,22 @@ export const BalanceSheetManager: React.FC<BalanceSheetManagerProps> = ({
                     </div>
                   )}
 
+                  {accounts.assumedBankDeposit > 0 && (
+                    <div className="px-6 py-3 flex items-center justify-between gap-4 bg-sky-50/50">
+                      <div>
+                        <div className="font-semibold text-sky-950">
+                          Add: Deposited to Bank (Assumed Funds — Bank Not Linked)
+                        </div>
+                        <div className="text-xs text-sky-700">
+                          Assumed bank funds deposited to cover unlinked Bank/UPI payments
+                        </div>
+                      </div>
+                      <div className="font-mono-code tabular-nums font-bold text-sky-800 shrink-0">
+                        +₹{fmt(accounts.assumedBankDeposit)}
+                      </div>
+                    </div>
+                  )}
+
                   <div className="px-6 py-3 flex items-center justify-between gap-4 bg-emerald-50/30">
                     <div>
                       <div className="font-semibold text-slate-900">
@@ -3445,14 +3602,15 @@ export const BalanceSheetManager: React.FC<BalanceSheetManagerProps> = ({
                         Sundry Creditors (Trade Payables)
                       </div>
                       <div className="text-xs text-slate-500 font-mono-code tabular-nums">
-                        {purchaseSettlementMode === 'CREDIT'
+                        {partyLedgerSummary.supplierDueBreakdown.length > 0
+                          ? partyLedgerSummary.supplierDueBreakdown
+                              .map((s) => `${s.name}: ₹${fmt(s.amount)}`)
+                              .join(' · ')
+                          : purchaseSettlementMode === 'CREDIT'
                           ? `Credit Bills (Base ₹${accounts.purchaseBase.toFixed(2)} + GST ₹${accounts.inputGst.toFixed(2)})`
                           : `Purchases settled via ${purchaseSettlementMode === 'CASH' ? 'Cash Drawer' : 'Bank / UPI'}`}
-                        {accounts.supplierPaymentsTotal > 0
-                          ? ` − Advance/Paid ₹${accounts.supplierPaymentsTotal.toFixed(2)}`
-                          : ''}
-                        {accounts.supplierCommissionLedger > 0
-                          ? ` − Commission ₹${accounts.supplierCommissionLedger.toFixed(2)}`
+                        {accounts.supplierAdvancesAsset > 0
+                          ? ' (Excess payments shown separately under Current Assets → Advances to Suppliers)'
                           : ''}
                       </div>
                     </div>
@@ -3461,11 +3619,30 @@ export const BalanceSheetManager: React.FC<BalanceSheetManagerProps> = ({
                     </div>
                   </div>
 
+                  {accounts.memberAdvancesLiability > 0 && (
+                    <div className="px-6 py-3 flex items-center justify-between gap-4 bg-teal-50/30">
+                      <div>
+                        <div className="font-semibold text-slate-900">
+                          Advances from Members (Prepaid Customer Credit)
+                        </div>
+                        <div className="text-xs text-slate-500 font-mono-code tabular-nums">
+                          {partyLedgerSummary.memberAdvanceBreakdown
+                            .map((m) => `${m.name}: ₹${fmt(m.amount)}`)
+                            .join(' · ') || 'Excess receipts held on member ledger'}
+                        </div>
+                      </div>
+                      <div className="font-mono-code tabular-nums font-bold text-teal-800 shrink-0">
+                        ₹{fmt(accounts.memberAdvancesLiability)}
+                      </div>
+                    </div>
+                  )}
+
                   <div className="px-6 py-3 flex items-center justify-between gap-4">
                     <div>
                       <div className="font-semibold text-slate-900">CGST Payable to Govt (Central Tax)</div>
                       <div className="text-xs text-slate-500 font-mono-code tabular-nums">
                         Output CGST ₹{accounts.outputCgst.toFixed(2)} − Input CGST ITC ₹{accounts.availableInputCgst.toFixed(2)}
+                        {accounts.manualGstEntryCount > 0 ? ` (incl. ${accounts.manualGstEntryCount} manual)` : ''}
                         {accounts.govtCgstPaidTotal > 0 ? ` − Govt CGST Paid ₹${accounts.govtCgstPaidTotal.toFixed(2)}` : ''}
                       </div>
                     </div>
@@ -3479,6 +3656,7 @@ export const BalanceSheetManager: React.FC<BalanceSheetManagerProps> = ({
                       <div className="font-semibold text-slate-900">SGST Payable to Govt (State Tax)</div>
                       <div className="text-xs text-slate-500 font-mono-code tabular-nums">
                         Output SGST ₹{accounts.outputSgst.toFixed(2)} − Input SGST ITC ₹{accounts.availableInputSgst.toFixed(2)}
+                        {accounts.manualGstEntryCount > 0 ? ` (incl. ${accounts.manualGstEntryCount} manual)` : ''}
                         {accounts.govtSgstPaidTotal > 0 ? ` − Govt SGST Paid ₹${accounts.govtSgstPaidTotal.toFixed(2)}` : ''}
                       </div>
                     </div>
@@ -3566,28 +3744,17 @@ export const BalanceSheetManager: React.FC<BalanceSheetManagerProps> = ({
                   )}
 
                   {accounts.supplierAdvancesAsset > 0 && (
-                    <div className="px-6 py-3 flex items-center justify-between gap-4 bg-teal-50/30">
+                    <div className="px-6 py-3 flex items-center justify-between gap-4 bg-teal-50/40">
                       <div>
-                        <div className="font-semibold text-slate-900">
-                          Advances to Suppliers (Prepaid Ledger &amp; Commission)
+                        <div className="font-semibold text-teal-950">
+                          Advances to Suppliers (Prepaid Ledger &amp; Excess Paid)
                         </div>
-                        <div className="text-xs text-slate-500 font-mono-code tabular-nums">
-                          {[
-                            accounts.openingSupplierAdvances > 0
-                              ? `Opening Adv ₹${accounts.openingSupplierAdvances.toFixed(2)}`
-                              : '',
-                            accounts.supplierPaidCash > 0
-                              ? `Cash Adv Fill ₹${accounts.supplierPaidCash.toFixed(2)}`
-                              : '',
-                            accounts.supplierPaidBank > 0
-                              ? `Bank Adv Fill ₹${accounts.supplierPaidBank.toFixed(2)}`
-                              : '',
-                            accounts.supplierCommissionLedger > 0
-                              ? `Commission Added to Adv ₹${accounts.supplierCommissionLedger.toFixed(2)}`
-                              : '',
-                          ]
-                            .filter(Boolean)
-                            .join(' + ') || 'Net advance balance with stock suppliers'}
+                        <div className="text-xs text-teal-800/90 font-mono-code tabular-nums">
+                          {partyLedgerSummary.supplierAdvanceBreakdown.length > 0
+                            ? partyLedgerSummary.supplierAdvanceBreakdown
+                                .map((s) => `${s.name}: ₹${fmt(s.amount)}`)
+                                .join(' · ')
+                            : 'Net advance balance with stock suppliers'}
                         </div>
                       </div>
                       <div className="font-mono-code tabular-nums font-bold text-teal-800 shrink-0">
@@ -3620,7 +3787,9 @@ export const BalanceSheetManager: React.FC<BalanceSheetManagerProps> = ({
                         Bank / UPI Balance (Closing Balance per Cash Book)
                       </div>
                       <div className="text-xs text-slate-500 font-mono-code tabular-nums">
-                        Receipts ₹{accounts.bankReceiptsTotal.toFixed(2)} − Payments ₹{accounts.bankPaymentsOut.toFixed(2)}
+                        {accounts.assumedBankDeposit > 0
+                          ? `Receipts ₹${accounts.rawBankReceiptsTotal.toFixed(2)} + Assumed Deposit ₹${accounts.assumedBankDeposit.toFixed(2)} − Payments ₹${accounts.bankPaymentsOut.toFixed(2)}`
+                          : `Receipts ₹${accounts.bankReceiptsTotal.toFixed(2)} − Payments ₹${accounts.bankPaymentsOut.toFixed(2)}`}
                       </div>
                     </div>
                     <div
@@ -3639,6 +3808,7 @@ export const BalanceSheetManager: React.FC<BalanceSheetManagerProps> = ({
                       </div>
                       <div className="text-xs text-slate-500 font-mono-code tabular-nums">
                         Available CGST ITC ₹{accounts.availableInputCgst.toFixed(2)}
+                        {accounts.manualGstEntryCount > 0 ? ` (incl. ${accounts.manualGstEntryCount} manual)` : ''}
                         {accounts.govtCgstPaidTotal > 0 ? ` + PMT-06 ₹${accounts.govtCgstPaidTotal.toFixed(2)}` : ''}
                         {' '}− Output CGST ₹{accounts.outputCgst.toFixed(2)}
                       </div>
@@ -3655,6 +3825,7 @@ export const BalanceSheetManager: React.FC<BalanceSheetManagerProps> = ({
                       </div>
                       <div className="text-xs text-slate-500 font-mono-code tabular-nums">
                         Available SGST ITC ₹{accounts.availableInputSgst.toFixed(2)}
+                        {accounts.manualGstEntryCount > 0 ? ` (incl. ${accounts.manualGstEntryCount} manual)` : ''}
                         {accounts.govtSgstPaidTotal > 0 ? ` + PMT-06 ₹${accounts.govtSgstPaidTotal.toFixed(2)}` : ''}
                         {' '}− Output SGST ₹{accounts.outputSgst.toFixed(2)}
                       </div>
@@ -4093,8 +4264,13 @@ export const BalanceSheetManager: React.FC<BalanceSheetManagerProps> = ({
                 <div className="text-lg font-black font-mono-code text-amber-950 mt-0.5">
                   ₹{fmt(partyLedgerSummary.totalSupplierDue)}
                 </div>
-                <div className="text-[11px] text-amber-800/80">
-                  Opening + All Credit Stock Purchases − Supplier Payments
+                <div className="text-[11px] text-amber-800/80 flex flex-wrap items-center gap-x-2">
+                  <span>Opening + All Credit Stock Purchases − Supplier Payments</span>
+                  {partyLedgerSummary.totalSupplierAdvance > 0 && (
+                    <span className="font-bold text-teal-800 bg-teal-100/90 border border-teal-300 px-1.5 py-0.2 rounded font-mono-code">
+                      Advances (Asset): ₹{fmt(partyLedgerSummary.totalSupplierAdvance)}
+                    </span>
+                  )}
                 </div>
               </div>
               {onAddAccountVoucher && (

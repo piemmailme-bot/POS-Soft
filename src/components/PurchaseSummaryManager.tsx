@@ -37,6 +37,7 @@ import {
   GstReportRow,
 } from '../utils/csvExporter';
 import { getIstDateStr } from '../utils/dateUtils';
+import { getEffectivePurchaseGst, getPurchaseBaseAmount } from '../utils/supplierLedger';
 
 interface PurchaseSummaryManagerProps {
   products: Product[];
@@ -158,11 +159,8 @@ export const PurchaseSummaryManager: React.FC<PurchaseSummaryManagerProps> = ({
       };
 
       const qty = Number(tx.addedQuantity || 0);
-      const txGst = Number(tx.totalGstAmount || 0);
-      const txBase =
-        Number(tx.baseAmount || 0) > 0
-          ? Number(tx.baseAmount || 0)
-          : Math.max(0, Number(tx.totalAmount || 0) - txGst);
+      const txGst = getEffectivePurchaseGst(tx);
+      const txBase = getPurchaseBaseAmount(tx);
       const txTotal = r2(txBase + txGst);
 
       existing.totalQtyPurchased = Number((existing.totalQtyPurchased + qty).toFixed(3));
@@ -603,11 +601,8 @@ export const PurchaseSummaryManager: React.FC<PurchaseSummaryManagerProps> = ({
   const purchaseTxTotals = useMemo(() => {
     return filteredPurchaseTransactions.reduce(
       (acc, tx) => {
-        const txGst = Number(tx.totalGstAmount || 0);
-        const txBase =
-          Number(tx.baseAmount || 0) > 0
-            ? Number(tx.baseAmount || 0)
-            : Math.max(0, Number(tx.totalAmount || 0) - txGst);
+        const txGst = getEffectivePurchaseGst(tx);
+        const txBase = getPurchaseBaseAmount(tx);
         const txTot = r2(txBase + txGst);
         acc.totalQty = Number((acc.totalQty + Number(tx.addedQuantity || 0)).toFixed(3));
         acc.totalBase = r2(acc.totalBase + txBase);
@@ -743,11 +738,8 @@ export const PurchaseSummaryManager: React.FC<PurchaseSummaryManagerProps> = ({
       .map((tx, idx) => {
         const typeLabel = tx.entryType === 'NEW_PRODUCT' ? 'Added' : 'Refill';
         const supplierLabel = resolveSupplierName(tx) || 'Not specified';
-        const gst = Number(tx.totalGstAmount || 0);
-        const base =
-          Number(tx.baseAmount || 0) > 0
-            ? Number(tx.baseAmount || 0)
-            : Math.max(0, Number(tx.totalAmount || 0) - gst);
+        const gst = getEffectivePurchaseGst(tx);
+        const base = getPurchaseBaseAmount(tx);
         const totalVal = r2(base + gst);
         const payMode = resolvePaymentStatus(tx.paymentStatus);
         const payLabel =
@@ -1438,11 +1430,8 @@ export const PurchaseSummaryManager: React.FC<PurchaseSummaryManagerProps> = ({
                     const typeLabel =
                       tx.entryType === 'NEW_PRODUCT' ? 'Added' : 'Refill';
                     const supplierLabel = resolveSupplierName(tx);
-                    const gst = Number(tx.totalGstAmount || 0);
-                    const base =
-                      Number(tx.baseAmount || 0) > 0
-                        ? Number(tx.baseAmount || 0)
-                        : Math.max(0, Number(tx.totalAmount || 0) - gst);
+                    const gst = getEffectivePurchaseGst(tx);
+                    const base = getPurchaseBaseAmount(tx);
                     const totalVal = r2(base + gst);
 
                     return (
@@ -1927,11 +1916,8 @@ export const PurchaseSummaryManager: React.FC<PurchaseSummaryManagerProps> = ({
                         </thead>
                         <tbody className="divide-y divide-slate-100 text-xs">
                           {selectedUtilizeData.purchaseItems.map((tx) => {
-                            const txGst = Number(tx.totalGstAmount || 0);
-                            const txBase =
-                              Number(tx.baseAmount || 0) > 0
-                                ? Number(tx.baseAmount || 0)
-                                : Math.max(0, Number(tx.totalAmount || 0) - txGst);
+                            const txGst = getEffectivePurchaseGst(tx);
+                            const txBase = getPurchaseBaseAmount(tx);
                             const txTot = r2(txBase + txGst);
                             return (
                               <tr key={tx.id} className="hover:bg-slate-50">

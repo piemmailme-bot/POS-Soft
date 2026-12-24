@@ -1051,6 +1051,13 @@ let didRunDemoStockReconcileOnce = false;
 let didRunZeroFastSafayaGlyphosateOnce = false;
 let didRunDeleteDemoSalesOnce = false;
 let didRunShimoPurchaseAdjustOnce = false;
+let didRunConvertBankUpiPurchasesToCreditOnce = false;
+let didRunRemovePur202612220029Once = false;
+let didRunRestoreSecondZymeKaizenOnce = false;
+let didRunFixShimoPur202609080001Once = false;
+let didRunFixMikozenGstOnce = false;
+let didRunFixPur202606300011Once = false;
+let didRunFixMikozenTotal4800001Once = false;
 
 export async function refreshLocalMemoryFromSupabase(options?: { force?: boolean }): Promise<void> {
   if (!supabase || !supabaseStatus.connected) return;
@@ -2069,6 +2076,1399 @@ export async function refreshLocalMemoryFromSupabase(options?: { force?: boolean
           }
         } catch (shimoErr) {
           console.error('[Supabase Migration Error] adjust SHIMO 30 ML purchase amount:', shimoErr);
+        }
+      }
+
+      // One-time guarded migration: convert all existing BANK_UPI purchase transactions to CREDIT (On Credit)
+      // (leaves CASH and ADVANCE entries unchanged) and update audit_logs mirrors & accounting setting if needed
+      if (
+        !didRunConvertBankUpiPurchasesToCreditOnce &&
+        !p.error &&
+        Array.isArray(p.data) &&
+        supabase &&
+        supabaseStatus.connected
+      ) {
+        didRunConvertBankUpiPurchasesToCreditOnce = true;
+        try {
+          const MIGRATION_ID = 'mig-convert-bank-upi-purchases-to-credit-2026-12-24';
+          const { data: migCheck, error: migCheckErr } = await supabase
+            .from('audit_logs')
+            .select('id')
+            .eq('id', MIGRATION_ID)
+            .limit(1);
+
+          if (!migCheckErr && (!Array.isArray(migCheck) || migCheck.length === 0)) {
+            const isBankUpiMode = (val: unknown): boolean => {
+              const norm = String(val || '').trim().toUpperCase().replace(/\s+/g, '');
+              return norm === 'BANK_UPI' || norm === 'BANK/UPI' || norm === 'BANK/NEFT/UPI';
+            };
+            const r2 = (n: number) => Math.round((Number(n || 0) + Number.EPSILON) * 100) / 100;
+
+            const { data: ptRows, error: ptFetchErr } = await supabase
+              .from('purchase_transactions')
+              .select('*')
+              .limit(2000);
+
+            if (ptFetchErr) {
+              console.error('[Supabase Repair Error] fetch purchase_transactions for CREDIT conversion:', ptFetchErr);
+            } else {
+              const updatedIds = new Set<string>();
+              let convertedTableCount = 0;
+              let convertedAmountSum = 0;
+              const failedIds: string[] = [];
+
+              if (Array.isArray(ptRows)) {
+                for (const row of ptRows) {
+                  if (isBankUpiMode(row.paymentStatus)) {
+                    const rowId = String(row.id);
+                    const { error: updErr } = await supabase
+                      .from('purchase_transactions')
+                      .update({ paymentStatus: 'CREDIT' })
+                      .eq('id', rowId);
+                    if (updErr) {
+                      console.error(`[Supabase Repair Error] failed updating purchase ${rowId} to CREDIT:`, updErr);
+                      failedIds.push(rowId);
+                    } else {
+                      updatedIds.add(rowId);
+                      convertedTableCount++;
+                      convertedAmountSum = r2(
+                        convertedAmountSum + Number(row.netPayableAmount ?? row.totalAmount ?? 0)
+                      );
+                    }
+                  }
+                }
+              }
+
+              // Also update all PURCHASE_TRANSACTION audit mirror rows so both sources stay 100% consistent
+              let convertedAuditCount = 0;
+              const { data: purchaseAuditRows, error: auditFetchErr } = await supabase
+                .from('audit_logs')
+                .select('*')
+                .eq('action', 'PURCHASE_TRANSACTION')
+                .limit(1000);
+
+              if (!auditFetchErr && Array.isArray(purchaseAuditRows)) {
+                const marker = '[PURCHASE_TX:';
+                for (const row of purchaseAuditRows) {
+                  const details = String(row.details || '');
+                  const start = details.indexOf(marker);
+                  if (start === -1) continue;
+                  const jsonStart = start + marker.length;
+                  const end = details.indexOf('}]', jsonStart);
+                  if (end === -1) continue;
+                  try {
+                    const rawObj = JSON.parse(details.slice(jsonStart, end + 1));
+                    const rowTxId = String(rawObj?.id || '');
+                    if (isBankUpiMode(rawObj?.paymentStatus) || (rowTxId && updatedIds.has(rowTxId))) {
+                      if (!isBankUpiMode(rawObj?.paymentStatus) && !updatedIds.has(rowTxId)) continue;
+                      const updatedObj = { ...rawObj, paymentStatus: 'CREDIT' };
+                      const nextDetails =
+                        details.slice(0, jsonStart) +
+                        JSON.stringify(updatedObj) +
+                        details.slice(end + 1);
+                      const { error: auditUpdErr } = await supabase
+                        .from('audit_logs')
+                        .update({ details: nextDetails })
+                        .eq('id', String(row.id));
+                      if (!auditUpdErr) {
+                        convertedAuditCount++;
+                        if (rowTxId) updatedIds.add(rowTxId);
+                      } else {
+                        console.error(
+                          `[Supabase Repair Error] failed updating audit mirror ${row.id}:`,
+                          auditUpdErr
+                        );
+                      }
+                    }
+                  } catch {
+                    // Ignore malformed mirror JSON
+                  }
+                }
+              }
+
+              // If global accounting setting forced all purchases as BANK_UPI, reset it to CREDIT (Per-Purchase)
+              let settingsUpdated = false;
+              if (memoryStore.settings.purchaseSettlementMode === 'BANK_UPI') {
+                const nextSettings = {
+                  ...memoryStore.settings,
+                  purchaseSettlementMode: 'CREDIT' as const,
+                };
+                const dbRow = serializeAdminSettingsForDb(nextSettings, memoryStore.cashierLocks);
+                const { error: setErr } = await supabase.from('admin_settings').upsert(dbRow);
+                if (!setErr) {
+                  memoryStore.settings = nextSettings;
+                  settingsUpdated = true;
+                }
+              }
+
+              // Sync in-memory state immediately so current request sees updated CREDIT badges
+              memoryStore.purchaseTransactions = memoryStore.purchaseTransactions.map((tx) =>
+                isBankUpiMode(tx.paymentStatus) || updatedIds.has(String(tx.id))
+                  ? { ...tx, paymentStatus: 'CREDIT' }
+                  : tx
+              );
+              memoryStore.auditLogs = memoryStore.auditLogs.map((log) => {
+                if (log.action !== 'PURCHASE_TRANSACTION') return log;
+                const details = String(log.details || '');
+                const marker = '[PURCHASE_TX:';
+                const start = details.indexOf(marker);
+                if (start === -1) return log;
+                const jsonStart = start + marker.length;
+                const end = details.indexOf('}]', jsonStart);
+                if (end === -1) return log;
+                try {
+                  const rawObj = JSON.parse(details.slice(jsonStart, end + 1));
+                  if (isBankUpiMode(rawObj?.paymentStatus) || updatedIds.has(String(rawObj?.id || ''))) {
+                    const nextDetails =
+                      details.slice(0, jsonStart) +
+                      JSON.stringify({ ...rawObj, paymentStatus: 'CREDIT' }) +
+                      details.slice(end + 1);
+                    return { ...log, details: nextDetails };
+                  }
+                } catch {
+                  // Ignore malformed mirror JSON
+                }
+                return log;
+              });
+
+              if (failedIds.length === 0) {
+                const auditEntry: AdminAuditLog = {
+                  id: MIGRATION_ID,
+                  timestamp: getIstDateTimeStr(),
+                  action: 'PURCHASE_MODE_MIGRATED_TO_CREDIT',
+                  performedBy: 'SYSTEM ADMIN',
+                  details: `Converted ${convertedTableCount} purchase_transactions rows (${convertedAuditCount} audit mirrors, total ₹${convertedAmountSum.toFixed(2)}) from BANK_UPI to CREDIT (On Credit / Sundry Creditors). CASH and ADVANCE entries left unchanged.${settingsUpdated ? ' Also reset accounting purchaseSettlementMode from BANK_UPI to CREDIT.' : ''}`,
+                };
+
+                await supabase
+                  .from('audit_logs')
+                  .upsert([auditEntry])
+                  .then(() => null, () => null);
+                memoryStore.auditLogs = [auditEntry, ...memoryStore.auditLogs];
+                saveStoreToDisk();
+
+                console.log(`[Supabase Repair] ${auditEntry.details}`);
+              } else {
+                // Allow retry on next refresh if any row failed
+                didRunConvertBankUpiPurchasesToCreditOnce = false;
+                console.warn(
+                  `[Supabase Repair] Partial CREDIT conversion; failed IDs: ${failedIds.join(', ')}`
+                );
+              }
+            }
+          }
+        } catch (creditMigErr) {
+          didRunConvertBankUpiPurchasesToCreditOnce = false;
+          console.error('[Supabase Migration Error] convert BANK_UPI purchases to CREDIT:', creditMigErr);
+        }
+      }
+
+      // One-time guarded removal: delete purchase transaction PUR-20261222-0029 (ZYME 1 KG, Inv KAWB/26-27/266, ₹2,756.26)
+      // from purchase_transactions & audit_logs mirrors, and revert its added stock on ZYME 1 KG in products
+      if (
+        !didRunRemovePur202612220029Once &&
+        !p.error &&
+        Array.isArray(p.data) &&
+        supabase &&
+        supabaseStatus.connected
+      ) {
+        didRunRemovePur202612220029Once = true;
+        try {
+          const MIGRATION_ID = 'mig-remove-pur-20261222-0029-zyme-2026-12-24';
+          const { data: migCheck, error: migCheckErr } = await supabase
+            .from('audit_logs')
+            .select('id')
+            .eq('id', MIGRATION_ID)
+            .limit(1);
+
+          if (!migCheckErr && (!Array.isArray(migCheck) || migCheck.length === 0)) {
+            const isTargetPurchase = (tx: {
+              purchaseRef?: unknown;
+              supplierInvoiceNo?: unknown;
+              productName?: unknown;
+            }): boolean => {
+              const ref = String(tx.purchaseRef || '').trim().toUpperCase();
+              return ref === 'PUR-20261222-0029';
+            };
+
+            const { data: ptRows, error: ptFetchErr } = await supabase
+              .from('purchase_transactions')
+              .select('*')
+              .limit(2000);
+
+            if (ptFetchErr) {
+              didRunRemovePur202612220029Once = false;
+              console.error('[Supabase Repair Error] fetch purchase_transactions for PUR-20261222-0029 removal:', ptFetchErr);
+            } else {
+              const matchedRows = Array.isArray(ptRows)
+                ? ptRows.filter((r) => isTargetPurchase(r))
+                : [];
+              const removedIds = new Set<string>();
+              let totalRemovedQty = 0;
+              let totalRemovedAmt = 0;
+              let targetProductId: number | null = null;
+              let targetBarcode = '';
+              let hadError = false;
+
+              for (const row of matchedRows) {
+                const rowId = String(row.id);
+                const { error: delErr } = await supabase
+                  .from('purchase_transactions')
+                  .delete()
+                  .eq('id', rowId);
+                if (delErr) {
+                  hadError = true;
+                  console.error(`[Supabase Repair Error] failed deleting purchase ${rowId}:`, delErr);
+                } else {
+                  removedIds.add(rowId);
+                  totalRemovedQty += Number(row.addedQuantity || 0);
+                  totalRemovedAmt += Number(row.netPayableAmount ?? row.totalAmount ?? 0);
+                  if (row.productId !== undefined && row.productId !== null && Number.isFinite(Number(row.productId))) {
+                    targetProductId = Number(row.productId);
+                  }
+                  if (row.barcode) {
+                    targetBarcode = String(row.barcode).trim();
+                  }
+                }
+              }
+
+              // Also remove any PURCHASE_TRANSACTION audit mirror rows so it never reappears on sync
+              let removedAuditCount = 0;
+              const { data: purchaseAuditRows, error: auditFetchErr } = await supabase
+                .from('audit_logs')
+                .select('id, details')
+                .eq('action', 'PURCHASE_TRANSACTION')
+                .limit(1000);
+
+              if (auditFetchErr) {
+                hadError = true;
+                console.error('[Supabase Repair Error] fetch audit_logs for PUR-20261222-0029 mirror cleanup:', auditFetchErr);
+              } else if (Array.isArray(purchaseAuditRows)) {
+                for (const row of purchaseAuditRows) {
+                  const parsed = parsePurchaseTxFromAuditDetails(row.details);
+                  if (!parsed) continue;
+                  if (removedIds.has(parsed.id) || isTargetPurchase(parsed)) {
+                    const { error: auditDelErr } = await supabase
+                      .from('audit_logs')
+                      .delete()
+                      .eq('id', String(row.id));
+                    if (auditDelErr) {
+                      hadError = true;
+                      console.error(`[Supabase Repair Error] failed deleting audit mirror ${row.id}:`, auditDelErr);
+                    } else {
+                      removedAuditCount++;
+                      if (removedIds.size === 0) {
+                        totalRemovedQty += Number(parsed.addedQuantity || 0);
+                        totalRemovedAmt += Number(parsed.netPayableAmount ?? parsed.totalAmount ?? 0);
+                        if (parsed.productId !== undefined && Number.isFinite(Number(parsed.productId))) {
+                          targetProductId = Number(parsed.productId);
+                        }
+                        if (parsed.barcode) targetBarcode = String(parsed.barcode).trim();
+                      }
+                      removedIds.add(parsed.id);
+                    }
+                  }
+                }
+              }
+
+              // Revert added stock on ZYME 1 KG so Closing Stock & Balance Sheet stay exact
+              let stockSummary = 'No stock adjustment needed';
+              if (totalRemovedQty > 0) {
+                const targetProd = memoryStore.products.find(
+                  (prod) =>
+                    (targetProductId !== null && Number(prod.id) === targetProductId) ||
+                    (targetBarcode && String(prod.barcode || '').trim() === targetBarcode) ||
+                    /^zyme\s*1\s*kg$/i.test(String(prod.name || '').trim())
+                );
+                if (targetProd) {
+                  const oldStock = Number(targetProd.stock || 0);
+                  const newStock = Math.max(0, Number((oldStock - totalRemovedQty).toFixed(3)));
+                  const { error: prodUpdErr } = await supabase
+                    .from('products')
+                    .update({ stock: newStock })
+                    .eq('id', Number(targetProd.id));
+                  if (prodUpdErr) {
+                    hadError = true;
+                    console.error('[Supabase Repair Error] failed reverting ZYME 1 KG stock:', prodUpdErr);
+                  } else {
+                    memoryStore.products = memoryStore.products.map((prod) =>
+                      Number(prod.id) === Number(targetProd.id)
+                        ? { ...prod, stock: newStock }
+                        : prod
+                    );
+                    stockSummary = `Stock of "${targetProd.name}" reverted ${oldStock} -> ${newStock} ${targetProd.unit || 'KG'}`;
+                  }
+                }
+              }
+
+              // Sync in-memory caches immediately
+              if (removedIds.size > 0) {
+                memoryStore.purchaseTransactions = memoryStore.purchaseTransactions.filter(
+                  (tx) => !removedIds.has(String(tx.id)) && !isTargetPurchase(tx)
+                );
+                memoryStore.auditLogs = memoryStore.auditLogs.filter((log) => {
+                  if (log.action !== 'PURCHASE_TRANSACTION') return true;
+                  const parsed = parsePurchaseTxFromAuditDetails(log.details);
+                  if (!parsed) return true;
+                  return !removedIds.has(parsed.id) && !isTargetPurchase(parsed);
+                });
+              }
+
+              if (!hadError) {
+                const auditEntry: AdminAuditLog = {
+                  id: MIGRATION_ID,
+                  timestamp: getIstDateTimeStr(),
+                  action: 'PURCHASE_TRANSACTION_DELETED',
+                  performedBy: 'SYSTEM ADMIN',
+                  details: `Removed purchase PUR-20261222-0029 (ZYME 1 KG, KAIZEN AGROCHEM Inv KAWB/26-27/266, ₹${totalRemovedAmt.toFixed(2)}). Deleted ${removedIds.size} tx and ${removedAuditCount} audit mirror(s). ${stockSummary}.`,
+                };
+                await supabase
+                  .from('audit_logs')
+                  .upsert([auditEntry])
+                  .then(() => null, () => null);
+                memoryStore.auditLogs = [auditEntry, ...memoryStore.auditLogs];
+                saveStoreToDisk();
+                console.log(`[Supabase Repair] ${auditEntry.details}`);
+              } else {
+                didRunRemovePur202612220029Once = false;
+                console.warn('[Supabase Repair] Partial error removing PUR-20261222-0029; will retry on next refresh.');
+              }
+            }
+          }
+        } catch (delMigErr) {
+          didRunRemovePur202612220029Once = false;
+          console.error('[Supabase Migration Error] remove PUR-20261222-0029:', delMigErr);
+        }
+      }
+
+      // One-time guarded correction: restore the 1 genuine ZYME 1 KG line (₹2,756.26, +35 KG) on KAIZEN invoice KAWB/26-27/266
+      // that was caught by the invoice+name fallback when deleting duplicate PUR-20261222-0029, so KAIZEN shows 4 bills = ₹80,931.26 and ₹0.74 Advance
+      if (
+        !didRunRestoreSecondZymeKaizenOnce &&
+        !p.error &&
+        Array.isArray(p.data) &&
+        supabase &&
+        supabaseStatus.connected
+      ) {
+        didRunRestoreSecondZymeKaizenOnce = true;
+        try {
+          const MIGRATION_ID = 'mig-restore-second-zyme-kaizen-2026-12-24';
+          const { data: migCheck, error: migCheckErr } = await supabase
+            .from('audit_logs')
+            .select('id')
+            .eq('id', MIGRATION_ID)
+            .limit(1);
+
+          if (!migCheckErr && (!Array.isArray(migCheck) || migCheck.length === 0)) {
+            const { data: ptRows, error: ptFetchErr } = await supabase
+              .from('purchase_transactions')
+              .select('*')
+              .limit(2000);
+
+            if (ptFetchErr) {
+              didRunRestoreSecondZymeKaizenOnce = false;
+              console.error('[Supabase Repair Error] fetch purchase_transactions for ZYME restore:', ptFetchErr);
+            } else {
+              const allRows = Array.isArray(ptRows) ? ptRows : [];
+              const existingZymeOnInv = allRows.filter((r) => {
+                const inv = String(r.supplierInvoiceNo || '').trim().toUpperCase();
+                const pname = String(r.productName || '').trim().toLowerCase();
+                return inv === 'KAWB/26-27/266' && /^zyme\s*1\s*kg$/i.test(pname);
+              });
+
+              const kaizenSup = memoryStore.partyAccounts.find(
+                (pa) =>
+                  pa.partyType === 'SUPPLIER' &&
+                  (String(pa.supplierCode || '').toUpperCase() === 'SUP-0002' ||
+                    /kaizen\s+agrochem/i.test(String(pa.name || '')))
+              );
+              const zymeProd = memoryStore.products.find(
+                (prod) =>
+                  String(prod.barcode || '').trim() === '890100915220' ||
+                  /^zyme\s*1\s*kg$/i.test(String(prod.name || '').trim())
+              );
+
+              if (existingZymeOnInv.length === 0) {
+                const restoredTx = normalizePurchaseTransaction({
+                  id: 'pur-restore-zyme-kawb-26-27-266-1',
+                  purchaseRef: 'PUR-20261222-0028',
+                  purchaseDate: '2026-12-22 15:40',
+                  entryType: 'NEW_PRODUCT',
+                  productId: zymeProd ? Number(zymeProd.id) : 0,
+                  productName: zymeProd?.name || 'ZYME 1 KG',
+                  category: zymeProd?.category || 'Pestiside',
+                  barcode: zymeProd?.barcode || '890100915220',
+                  hsnCode: zymeProd?.hsnCode || '3808',
+                  unit: (zymeProd?.unit as PurchaseTransaction['unit']) || 'KG',
+                  previousStock: 0,
+                  addedQuantity: 35,
+                  newStock: 35,
+                  purchasePrice: 75,
+                  gstPercent: 5,
+                  baseAmount: 2625,
+                  cgstAmount: 65.63,
+                  sgstAmount: 65.63,
+                  totalGstAmount: 131.26,
+                  totalAmount: 2756.26,
+                  isManualGst: true,
+                  manualGstPaid: 131.26,
+                  autoGstAmount: 131.25,
+                  gstAdjustmentReason: 'Restored genuine ZYME 1 KG purchase line on KAWB/26-27/266',
+                  commissionType: 'NONE',
+                  commissionPercent: 0,
+                  commissionAmount: 0,
+                  commissionMode: 'DEDUCT_BILL',
+                  commissionNote: '',
+                  netPayableAmount: 2756.26,
+                  supplierId: kaizenSup?.id || '',
+                  supplierName: kaizenSup?.name || 'KAIZEN AGROCHEM PVT. LTD. (BENGAL)',
+                  supplierInvoiceNo: 'KAWB/26-27/266',
+                  paymentStatus: 'CREDIT',
+                  supplierNote: 'ZYME 1 KG (Inv #KAWB/26-27/266)',
+                  batchNo: zymeProd?.batchNo || 'KAPL268501',
+                  expiryDate: zymeProd?.expiryDate || '',
+                  performedBy: 'Society Administrator',
+                });
+
+                await smartUpsertToSupabase('purchase_transactions', [
+                  serializeExtendedPurchaseTxForSupabase(restoredTx),
+                ]);
+
+                // Add matching PURCHASE_TRANSACTION audit mirror row so both sources stay in sync
+                const mirrorId = `audit-${restoredTx.id}`;
+                const mirrorSummary = `${restoredTx.purchaseRef} | ${restoredTx.entryType} | +${restoredTx.addedQuantity} ${restoredTx.unit} "${restoredTx.productName}" (Total: ₹${restoredTx.totalAmount.toFixed(2)})`;
+                const mirrorEntry: AdminAuditLog = {
+                  id: mirrorId,
+                  timestamp: restoredTx.purchaseDate,
+                  action: 'PURCHASE_TRANSACTION',
+                  performedBy: restoredTx.performedBy,
+                  details: `[PURCHASE_TX:${JSON.stringify(restoredTx)}] ${mirrorSummary}`,
+                };
+                await supabase
+                  .from('audit_logs')
+                  .upsert([mirrorEntry])
+                  .then(() => null, () => null);
+
+                memoryStore.purchaseTransactions = [
+                  restoredTx,
+                  ...memoryStore.purchaseTransactions.filter((t) => t.id !== restoredTx.id),
+                ];
+                memoryStore.auditLogs = [
+                  mirrorEntry,
+                  ...memoryStore.auditLogs.filter((l) => l.id !== mirrorId),
+                ];
+
+                // Restore +35 KG stock on ZYME 1 KG so Closing Stock & Balance Sheet stay exact
+                let stockSummary = 'ZYME 1 KG product not found for stock restore';
+                if (zymeProd) {
+                  const oldStock = Number(zymeProd.stock || 0);
+                  const newStock = Number((oldStock + 35).toFixed(3));
+                  const { error: prodErr } = await supabase
+                    .from('products')
+                    .update({ stock: newStock })
+                    .eq('id', Number(zymeProd.id));
+                  if (!prodErr) {
+                    memoryStore.products = memoryStore.products.map((prod) =>
+                      Number(prod.id) === Number(zymeProd.id)
+                        ? { ...prod, stock: newStock }
+                        : prod
+                    );
+                    stockSummary = `Stock of "${zymeProd.name}" restored ${oldStock} -> ${newStock} ${zymeProd.unit || 'KG'}`;
+                  }
+                }
+
+                const auditEntry: AdminAuditLog = {
+                  id: MIGRATION_ID,
+                  timestamp: getIstDateTimeStr(),
+                  action: 'PURCHASE_TRANSACTION_RESTORED',
+                  performedBy: 'SYSTEM ADMIN',
+                  details: `Restored genuine ZYME 1 KG purchase line ${restoredTx.purchaseRef} (Inv KAWB/26-27/266, ₹2,756.26, Base ₹2,625.00 + GST ₹131.26) so KAIZEN AGROCHEM has 4 bills (₹80,931.26) vs ₹80,932.00 paid = ₹0.74 Advance. ${stockSummary}.`,
+                };
+                await supabase
+                  .from('audit_logs')
+                  .upsert([auditEntry])
+                  .then(() => null, () => null);
+                memoryStore.auditLogs = [auditEntry, ...memoryStore.auditLogs];
+                saveStoreToDisk();
+                console.log(`[Supabase Repair] ${auditEntry.details}`);
+              } else {
+                const auditEntry: AdminAuditLog = {
+                  id: MIGRATION_ID,
+                  timestamp: getIstDateTimeStr(),
+                  action: 'PURCHASE_TRANSACTION_RESTORED',
+                  performedBy: 'SYSTEM ADMIN',
+                  details: `Skipped ZYME 1 KG restore: ${existingZymeOnInv.length} matching KAWB/26-27/266 line(s) already present.`,
+                };
+                await supabase
+                  .from('audit_logs')
+                  .upsert([auditEntry])
+                  .then(() => null, () => null);
+                memoryStore.auditLogs = [auditEntry, ...memoryStore.auditLogs];
+                saveStoreToDisk();
+              }
+            }
+          }
+        } catch (restoreErr) {
+          didRunRestoreSecondZymeKaizenOnce = false;
+          console.error('[Supabase Migration Error] restore second ZYME 1 KG purchase:', restoreErr);
+        }
+      }
+
+      // One-time guarded correction: set PUR-20260908-0001 (SHIMO 30 ML, +100 JAR) base amount to ₹16642.70
+      // (instead of ₹16645.89), keep GST unchanged at ₹2995.74 (Total: ₹19638.44), and set Rate (WD) to 166.43 (exact 166.427 on product costPrice)
+      if (
+        !didRunFixShimoPur202609080001Once &&
+        !p.error &&
+        Array.isArray(p.data) &&
+        supabase &&
+        supabaseStatus.connected
+      ) {
+        didRunFixShimoPur202609080001Once = true;
+        try {
+          const MIGRATION_ID = 'mig-fix-shimo-pur-20260908-0001-1664270-2026-12-24';
+          const { data: migCheck, error: migCheckErr } = await supabase
+            .from('audit_logs')
+            .select('id')
+            .eq('id', MIGRATION_ID)
+            .limit(1);
+
+          if (!migCheckErr && (!Array.isArray(migCheck) || migCheck.length === 0)) {
+            const TARGET_BASE = 16642.7;
+            const r2 = (n: number) => Math.round((Number(n || 0) + Number.EPSILON) * 100) / 100;
+
+            const { data: ptRows, error: ptFetchErr } = await supabase
+              .from('purchase_transactions')
+              .select('*')
+              .eq('purchaseRef', 'PUR-20260908-0001')
+              .limit(10);
+
+            if (ptFetchErr) {
+              didRunFixShimoPur202609080001Once = false;
+              console.error('[Supabase Repair Error] fetch PUR-20260908-0001:', ptFetchErr);
+            } else {
+              const targetRow = Array.isArray(ptRows) ? ptRows[0] : null;
+              let hadError = false;
+              let txSummary = 'PUR-20260908-0001 not found in purchase_transactions';
+
+              if (targetRow) {
+                const rowId = String(targetRow.id);
+                const qty = Number(targetRow.addedQuantity || 100) || 100;
+                const oldBase = Number(targetRow.baseAmount || 0);
+                const oldGst = Number(targetRow.totalGstAmount || 0);
+                const effectiveGst =
+                  targetRow.isManualGst &&
+                  targetRow.manualGstPaid !== undefined &&
+                  Number.isFinite(Number(targetRow.manualGstPaid))
+                    ? Number(targetRow.manualGstPaid)
+                    : oldGst;
+                const newTotal = r2(TARGET_BASE + oldGst);
+                const commAmt = Number(targetRow.commissionAmount || 0);
+                const deductedComm =
+                  commAmt > 0 && (targetRow.commissionMode || 'DEDUCT_BILL') === 'DEDUCT_BILL'
+                    ? r2(Math.min(r2(TARGET_BASE + effectiveGst), commAmt))
+                    : 0;
+                const newNetPayable = r2(Math.max(0, r2(TARGET_BASE + effectiveGst) - deductedComm));
+                const newUnitRateDisplay = r2(TARGET_BASE / qty); // 166.43 for 16642.70 / 100
+                const exactUnitCost = Number((TARGET_BASE / qty).toFixed(6)); // 166.427 for 100 JAR
+
+                const { error: updErr } = await supabase
+                  .from('purchase_transactions')
+                  .update({
+                    baseAmount: TARGET_BASE,
+                    purchasePrice: newUnitRateDisplay,
+                    totalAmount: newTotal,
+                    netPayableAmount: newNetPayable,
+                  })
+                  .eq('id', rowId);
+
+                if (updErr) {
+                  // Fallback without netPayableAmount if older schema lacks extended column
+                  const { error: fallbackErr } = await supabase
+                    .from('purchase_transactions')
+                    .update({
+                      baseAmount: TARGET_BASE,
+                      purchasePrice: newUnitRateDisplay,
+                      totalAmount: newTotal,
+                    })
+                    .eq('id', rowId);
+                  if (fallbackErr) {
+                    hadError = true;
+                    console.error('[Supabase Repair Error] update PUR-20260908-0001:', fallbackErr);
+                  }
+                }
+
+                // Update PURCHASE_TRANSACTION audit mirror rows so both sources stay 100% consistent
+                const { data: purchaseAuditRows, error: auditFetchErr } = await supabase
+                  .from('audit_logs')
+                  .select('id, details')
+                  .eq('action', 'PURCHASE_TRANSACTION')
+                  .limit(1000);
+
+                if (!auditFetchErr && Array.isArray(purchaseAuditRows)) {
+                  const marker = '[PURCHASE_TX:';
+                  for (const row of purchaseAuditRows) {
+                    const details = String(row.details || '');
+                    const start = details.indexOf(marker);
+                    if (start === -1) continue;
+                    const jsonStart = start + marker.length;
+                    const end = details.indexOf('}]', jsonStart);
+                    if (end === -1) continue;
+                    try {
+                      const rawObj = JSON.parse(details.slice(jsonStart, end + 1));
+                      if (
+                        String(rawObj?.id || '') === rowId ||
+                        String(rawObj?.purchaseRef || '').trim().toUpperCase() === 'PUR-20260908-0001'
+                      ) {
+                        const updatedObj = {
+                          ...rawObj,
+                          baseAmount: TARGET_BASE,
+                          purchasePrice: newUnitRateDisplay,
+                          totalAmount: newTotal,
+                          netPayableAmount: newNetPayable,
+                        };
+                        const summary = `${updatedObj.purchaseRef} | ${updatedObj.entryType} | +${updatedObj.addedQuantity} ${updatedObj.unit} "${updatedObj.productName}" (Total: ₹${newTotal.toFixed(2)})`;
+                        const nextDetails = `[PURCHASE_TX:${JSON.stringify(updatedObj)}] ${summary}`;
+                        await supabase
+                          .from('audit_logs')
+                          .update({ details: nextDetails })
+                          .eq('id', String(row.id))
+                          .then(() => null, () => null);
+                      }
+                    } catch {
+                      // Ignore malformed mirror JSON
+                    }
+                  }
+                }
+
+                // Update in-memory purchase list immediately
+                memoryStore.purchaseTransactions = memoryStore.purchaseTransactions.map((tx) =>
+                  tx.id === rowId || String(tx.purchaseRef || '').trim().toUpperCase() === 'PUR-20260908-0001'
+                    ? {
+                        ...tx,
+                        baseAmount: TARGET_BASE,
+                        purchasePrice: newUnitRateDisplay,
+                        totalAmount: newTotal,
+                        netPayableAmount: newNetPayable,
+                      }
+                    : tx
+                );
+
+                // Update SHIMO 30 ML product costPrice proportionally (exact 166.427 if qty=100) so Closing Stock matches Balance Sheet
+                const prodId = Number(targetRow.productId || 0);
+                const prodBarcode = String(targetRow.barcode || '').trim();
+                const shimoProd = memoryStore.products.find(
+                  (prod) =>
+                    (prodId > 0 && Number(prod.id) === prodId) ||
+                    (prodBarcode && String(prod.barcode || '').trim() === prodBarcode) ||
+                    /^shimo\s*30\s*ml$/i.test(String(prod.name || '').trim())
+                );
+                let prodSummary = '';
+                if (shimoProd) {
+                  const oldCost = Number(shimoProd.costPrice || 0);
+                  const diff = oldBase - TARGET_BASE; // ~3.19
+                  const denomQty =
+                    Number(shimoProd.stock || 0) > 0 ? Number(shimoProd.stock) : qty;
+                  const nextCost =
+                    Math.abs(qty - 100) < 0.001 && Math.abs(diff - 3.19) < 0.05
+                      ? exactUnitCost
+                      : denomQty > 0 && Math.abs(diff) > 0.001
+                      ? Number((oldCost - diff / denomQty).toFixed(6))
+                      : exactUnitCost;
+
+                  if (Math.abs(nextCost - oldCost) > 0.0000001) {
+                    const { error: prodErr } = await supabase
+                      .from('products')
+                      .update({ costPrice: nextCost })
+                      .eq('id', Number(shimoProd.id));
+                    if (prodErr) {
+                      hadError = true;
+                      console.error('[Supabase Repair Error] update SHIMO 30 ML costPrice:', prodErr);
+                    } else {
+                      memoryStore.products = memoryStore.products.map((prod) =>
+                        Number(prod.id) === Number(shimoProd.id)
+                          ? { ...prod, costPrice: nextCost }
+                          : prod
+                      );
+                      prodSummary = ` Unit Cost ₹${oldCost} -> ₹${nextCost}.`;
+                    }
+                  }
+                }
+
+                txSummary = `PUR-20260908-0001: Base ₹${oldBase.toFixed(2)} -> ₹${TARGET_BASE.toFixed(2)}, Rate(WD) ₹${newUnitRateDisplay.toFixed(2)}, GST unchanged ₹${effectiveGst.toFixed(2)}, Total ₹${newTotal.toFixed(2)}.${prodSummary}`;
+              }
+
+              if (!hadError) {
+                const auditEntry: AdminAuditLog = {
+                  id: MIGRATION_ID,
+                  timestamp: getIstDateTimeStr(),
+                  action: 'PURCHASE_AMOUNT_ADJUSTED',
+                  performedBy: 'SYSTEM ADMIN',
+                  details: txSummary,
+                };
+                await supabase
+                  .from('audit_logs')
+                  .upsert([auditEntry])
+                  .then(() => null, () => null);
+                memoryStore.auditLogs = [auditEntry, ...memoryStore.auditLogs];
+                saveStoreToDisk();
+                console.log(`[Supabase Repair] ${auditEntry.details}`);
+              } else {
+                didRunFixShimoPur202609080001Once = false;
+              }
+            }
+          }
+        } catch (fixShimoErr) {
+          didRunFixShimoPur202609080001Once = false;
+          console.error('[Supabase Migration Error] fix PUR-20260908-0001:', fixShimoErr);
+        }
+      }
+
+      // One-time guarded correction: adjust MIKOZEN 1 KG (#890100459226) GST from ₹2285.71 to ₹2285.72
+      // (CGST ₹1142.86 + SGST ₹1142.86), Base ₹45714.29 -> ₹45714.28, keeping Total exact at ₹48000.00
+      if (
+        !didRunFixMikozenGstOnce &&
+        !p.error &&
+        Array.isArray(p.data) &&
+        supabase &&
+        supabaseStatus.connected
+      ) {
+        didRunFixMikozenGstOnce = true;
+        try {
+          const MIGRATION_ID = 'mig-fix-mikozen-gst-228572-2026-12-24';
+          const { data: migCheck, error: migCheckErr } = await supabase
+            .from('audit_logs')
+            .select('id')
+            .eq('id', MIGRATION_ID)
+            .limit(1);
+
+          if (!migCheckErr && (!Array.isArray(migCheck) || migCheck.length === 0)) {
+            const TARGET_TOTAL = 48000;
+            const TARGET_GST = 2285.72;
+            const TARGET_CGST = 1142.86;
+            const TARGET_SGST = 1142.86;
+            const TARGET_BASE = 45714.28;
+
+            const isMikozenRow = (r: { barcode?: unknown; productName?: unknown }): boolean => {
+              const bc = String(r.barcode || '').trim();
+              const nm = String(r.productName || '').trim().toLowerCase();
+              return bc === '890100459226' || /^mikozen\s*1\s*kg$/i.test(nm);
+            };
+
+            const { data: ptRows, error: ptFetchErr } = await supabase
+              .from('purchase_transactions')
+              .select('*')
+              .limit(2000);
+
+            if (ptFetchErr) {
+              didRunFixMikozenGstOnce = false;
+              console.error('[Supabase Repair Error] fetch purchase_transactions for MIKOZEN GST fix:', ptFetchErr);
+            } else {
+              const mikozenRows = Array.isArray(ptRows) ? ptRows.filter(isMikozenRow) : [];
+              const targetRow =
+                mikozenRows.find((r) => Math.abs(Number(r.totalAmount || 0) - TARGET_TOTAL) < 1) ||
+                mikozenRows[0] ||
+                null;
+              let hadError = false;
+              let txSummary = 'MIKOZEN 1 KG purchase transaction not found';
+
+              if (targetRow) {
+                const rowId = String(targetRow.id);
+                const qty = Number(targetRow.addedQuantity || 400) || 400;
+                const oldGst = Number(targetRow.totalGstAmount || 0);
+                const oldBase = Number(targetRow.baseAmount || 0);
+                const exactUnitCost = Number((TARGET_BASE / qty).toFixed(6)); // 114.2857 for 400 units
+
+                const { error: updErr } = await supabase
+                  .from('purchase_transactions')
+                  .update({
+                    baseAmount: TARGET_BASE,
+                    cgstAmount: TARGET_CGST,
+                    sgstAmount: TARGET_SGST,
+                    totalGstAmount: TARGET_GST,
+                    totalAmount: TARGET_TOTAL,
+                    isManualGst: true,
+                    manualGstPaid: TARGET_GST,
+                    autoGstAmount: 2285.71,
+                    gstAdjustmentReason: 'Adjusted GST from ₹2285.71 to ₹2285.72 (Total ₹48000.00)',
+                  })
+                  .eq('id', rowId);
+
+                if (updErr) {
+                  // Fallback to base columns if extended manual-GST columns aren't present
+                  const { error: fallbackErr } = await supabase
+                    .from('purchase_transactions')
+                    .update({
+                      baseAmount: TARGET_BASE,
+                      cgstAmount: TARGET_CGST,
+                      sgstAmount: TARGET_SGST,
+                      totalGstAmount: TARGET_GST,
+                      totalAmount: TARGET_TOTAL,
+                    })
+                    .eq('id', rowId);
+                  if (fallbackErr) {
+                    hadError = true;
+                    console.error('[Supabase Repair Error] update MIKOZEN GST:', fallbackErr);
+                  }
+                }
+
+                // Update PURCHASE_TRANSACTION audit mirror rows so both sources stay 100% consistent
+                const { data: purchaseAuditRows, error: auditFetchErr } = await supabase
+                  .from('audit_logs')
+                  .select('id, details')
+                  .eq('action', 'PURCHASE_TRANSACTION')
+                  .limit(1000);
+
+                if (!auditFetchErr && Array.isArray(purchaseAuditRows)) {
+                  const marker = '[PURCHASE_TX:';
+                  for (const row of purchaseAuditRows) {
+                    const details = String(row.details || '');
+                    const start = details.indexOf(marker);
+                    if (start === -1) continue;
+                    const jsonStart = start + marker.length;
+                    const end = details.indexOf('}]', jsonStart);
+                    if (end === -1) continue;
+                    try {
+                      const rawObj = JSON.parse(details.slice(jsonStart, end + 1));
+                      if (String(rawObj?.id || '') === rowId || isMikozenRow(rawObj)) {
+                        const updatedObj = {
+                          ...rawObj,
+                          baseAmount: TARGET_BASE,
+                          cgstAmount: TARGET_CGST,
+                          sgstAmount: TARGET_SGST,
+                          totalGstAmount: TARGET_GST,
+                          totalAmount: TARGET_TOTAL,
+                          isManualGst: true,
+                          manualGstPaid: TARGET_GST,
+                          autoGstAmount: 2285.71,
+                          gstAdjustmentReason: 'Adjusted GST from ₹2285.71 to ₹2285.72 (Total ₹48000.00)',
+                        };
+                        const summary = `${updatedObj.purchaseRef} | ${updatedObj.entryType} | +${updatedObj.addedQuantity} ${updatedObj.unit} "${updatedObj.productName}" (Total: ₹${TARGET_TOTAL.toFixed(2)})`;
+                        const nextDetails = `[PURCHASE_TX:${JSON.stringify(updatedObj)}] ${summary}`;
+                        await supabase
+                          .from('audit_logs')
+                          .update({ details: nextDetails })
+                          .eq('id', String(row.id))
+                          .then(() => null, () => null);
+                      }
+                    } catch {
+                      // Ignore malformed mirror JSON
+                    }
+                  }
+                }
+
+                // Update in-memory purchase list immediately
+                memoryStore.purchaseTransactions = memoryStore.purchaseTransactions.map((tx) =>
+                  tx.id === rowId || isMikozenRow(tx)
+                    ? {
+                        ...tx,
+                        baseAmount: TARGET_BASE,
+                        cgstAmount: TARGET_CGST,
+                        sgstAmount: TARGET_SGST,
+                        totalGstAmount: TARGET_GST,
+                        totalAmount: TARGET_TOTAL,
+                        isManualGst: true,
+                        manualGstPaid: TARGET_GST,
+                        autoGstAmount: 2285.71,
+                        gstAdjustmentReason: 'Adjusted GST from ₹2285.71 to ₹2285.72 (Total ₹48000.00)',
+                      }
+                    : tx
+                );
+
+                // Align MIKOZEN 1 KG costPrice (45714.28 / 400 = 114.2857) so Closing Stock Valuation matches Base exactly
+                const prodId = Number(targetRow.productId || 0);
+                const mikozenProd = memoryStore.products.find(
+                  (prod) =>
+                    (prodId > 0 && Number(prod.id) === prodId) ||
+                    String(prod.barcode || '').trim() === '890100459226' ||
+                    /^mikozen\s*1\s*kg$/i.test(String(prod.name || '').trim())
+                );
+                let prodSummary = '';
+                if (mikozenProd) {
+                  const oldCost = Number(mikozenProd.costPrice || 0);
+                  if (Math.abs(exactUnitCost - oldCost) > 0.0000001) {
+                    const { error: prodErr } = await supabase
+                      .from('products')
+                      .update({ costPrice: exactUnitCost })
+                      .eq('id', Number(mikozenProd.id));
+                    if (!prodErr) {
+                      memoryStore.products = memoryStore.products.map((prod) =>
+                        Number(prod.id) === Number(mikozenProd.id)
+                          ? { ...prod, costPrice: exactUnitCost }
+                          : prod
+                      );
+                      prodSummary = ` Unit Cost ₹${oldCost} -> ₹${exactUnitCost}.`;
+                    }
+                  }
+                }
+
+                txSummary = `MIKOZEN 1 KG (#890100459226): GST ₹${oldGst.toFixed(2)} -> ₹${TARGET_GST.toFixed(2)} (CGST ₹${TARGET_CGST.toFixed(2)} + SGST ₹${TARGET_SGST.toFixed(2)}), Base ₹${oldBase.toFixed(2)} -> ₹${TARGET_BASE.toFixed(2)}, Total unchanged ₹${TARGET_TOTAL.toFixed(2)}.${prodSummary}`;
+              }
+
+              if (!hadError) {
+                const auditEntry: AdminAuditLog = {
+                  id: MIGRATION_ID,
+                  timestamp: getIstDateTimeStr(),
+                  action: 'PURCHASE_GST_ADJUSTED',
+                  performedBy: 'SYSTEM ADMIN',
+                  details: txSummary,
+                };
+                await supabase
+                  .from('audit_logs')
+                  .upsert([auditEntry])
+                  .then(() => null, () => null);
+                memoryStore.auditLogs = [auditEntry, ...memoryStore.auditLogs];
+                saveStoreToDisk();
+                console.log(`[Supabase Repair] ${auditEntry.details}`);
+              } else {
+                didRunFixMikozenGstOnce = false;
+              }
+            }
+          }
+        } catch (mikozenErr) {
+          didRunFixMikozenGstOnce = false;
+          console.error('[Supabase Migration Error] fix MIKOZEN 1 KG GST:', mikozenErr);
+        }
+      }
+
+      // One-time guarded correction: set PUR-20260630-0011 base amount from ₹6169.00 to ₹6169.48,
+      // keep GST unchanged at ₹1110.42 (Total: ₹7279.90), update Rate (WD) to ₹154.24 (exact 154.237 on product costPrice)
+      if (
+        !didRunFixPur202606300011Once &&
+        !p.error &&
+        Array.isArray(p.data) &&
+        supabase &&
+        supabaseStatus.connected
+      ) {
+        didRunFixPur202606300011Once = true;
+        try {
+          const MIGRATION_ID = 'mig-fix-pur-20260630-0011-base-616948-2026-12-24';
+          const { data: migCheck, error: migCheckErr } = await supabase
+            .from('audit_logs')
+            .select('id')
+            .eq('id', MIGRATION_ID)
+            .limit(1);
+
+          if (!migCheckErr && (!Array.isArray(migCheck) || migCheck.length === 0)) {
+            const TARGET_REF = 'PUR-20260630-0011';
+            const TARGET_BASE = 6169.48;
+            const r2 = (n: number) => Math.round((Number(n || 0) + Number.EPSILON) * 100) / 100;
+
+            const { data: ptRows, error: ptFetchErr } = await supabase
+              .from('purchase_transactions')
+              .select('*')
+              .eq('purchaseRef', TARGET_REF)
+              .limit(10);
+
+            if (ptFetchErr) {
+              didRunFixPur202606300011Once = false;
+              console.error(`[Supabase Repair Error] fetch ${TARGET_REF}:`, ptFetchErr);
+            } else {
+              const targetRow = Array.isArray(ptRows) ? ptRows[0] : null;
+              let hadError = false;
+              let txSummary = `${TARGET_REF} not found in purchase_transactions`;
+
+              if (targetRow) {
+                const rowId = String(targetRow.id);
+                const qty = Number(targetRow.addedQuantity || 40) || 40;
+                const oldBase = Number(targetRow.baseAmount || 0);
+                const oldGst = Number(targetRow.totalGstAmount || 0);
+                const hasManual =
+                  Boolean(targetRow.isManualGst) &&
+                  targetRow.manualGstPaid !== undefined &&
+                  targetRow.manualGstPaid !== null &&
+                  String(targetRow.manualGstPaid).trim() !== '' &&
+                  Number.isFinite(Number(targetRow.manualGstPaid));
+                const effectiveGst = hasManual ? r2(Number(targetRow.manualGstPaid)) : r2(oldGst);
+                const newTotal = r2(TARGET_BASE + effectiveGst);
+                const commAmt = Number(targetRow.commissionAmount || 0);
+                const deductedComm =
+                  commAmt > 0 && (targetRow.commissionMode || 'DEDUCT_BILL') === 'DEDUCT_BILL'
+                    ? r2(Math.min(newTotal, commAmt))
+                    : 0;
+                const newNetPayable = r2(Math.max(0, newTotal - deductedComm));
+                const newUnitRateDisplay = r2(TARGET_BASE / qty); // 154.24 for 6169.48 / 40
+                const exactUnitCost = Number((TARGET_BASE / qty).toFixed(6)); // 154.237 for qty=40
+
+                const { error: updErr } = await supabase
+                  .from('purchase_transactions')
+                  .update({
+                    baseAmount: TARGET_BASE,
+                    purchasePrice: newUnitRateDisplay,
+                    totalAmount: newTotal,
+                    netPayableAmount: newNetPayable,
+                  })
+                  .eq('id', rowId);
+
+                if (updErr) {
+                  const { error: fallbackErr } = await supabase
+                    .from('purchase_transactions')
+                    .update({
+                      baseAmount: TARGET_BASE,
+                      purchasePrice: newUnitRateDisplay,
+                      totalAmount: newTotal,
+                    })
+                    .eq('id', rowId);
+                  if (fallbackErr) {
+                    hadError = true;
+                    console.error(`[Supabase Repair Error] update ${TARGET_REF}:`, fallbackErr);
+                  }
+                }
+
+                // Update PURCHASE_TRANSACTION audit mirror rows so both sources stay 100% consistent
+                const { data: purchaseAuditRows, error: auditFetchErr } = await supabase
+                  .from('audit_logs')
+                  .select('id, details')
+                  .eq('action', 'PURCHASE_TRANSACTION')
+                  .limit(1000);
+
+                if (!auditFetchErr && Array.isArray(purchaseAuditRows)) {
+                  const marker = '[PURCHASE_TX:';
+                  for (const row of purchaseAuditRows) {
+                    const details = String(row.details || '');
+                    const start = details.indexOf(marker);
+                    if (start === -1) continue;
+                    const jsonStart = start + marker.length;
+                    const end = details.indexOf('}]', jsonStart);
+                    if (end === -1) continue;
+                    try {
+                      const rawObj = JSON.parse(details.slice(jsonStart, end + 1));
+                      if (
+                        String(rawObj?.id || '') === rowId ||
+                        String(rawObj?.purchaseRef || '').trim().toUpperCase() === TARGET_REF
+                      ) {
+                        const updatedObj = {
+                          ...rawObj,
+                          baseAmount: TARGET_BASE,
+                          purchasePrice: newUnitRateDisplay,
+                          totalAmount: newTotal,
+                          netPayableAmount: newNetPayable,
+                        };
+                        const summary = `${updatedObj.purchaseRef} | ${updatedObj.entryType} | +${updatedObj.addedQuantity} ${updatedObj.unit} "${updatedObj.productName}" (Total: ₹${newTotal.toFixed(2)})`;
+                        const nextDetails = `[PURCHASE_TX:${JSON.stringify(updatedObj)}] ${summary}`;
+                        await supabase
+                          .from('audit_logs')
+                          .update({ details: nextDetails })
+                          .eq('id', String(row.id))
+                          .then(() => null, () => null);
+                      }
+                    } catch {
+                      // Ignore malformed mirror JSON
+                    }
+                  }
+                }
+
+                // Update in-memory purchase list immediately
+                memoryStore.purchaseTransactions = memoryStore.purchaseTransactions.map((tx) =>
+                  tx.id === rowId || String(tx.purchaseRef || '').trim().toUpperCase() === TARGET_REF
+                    ? {
+                        ...tx,
+                        baseAmount: TARGET_BASE,
+                        purchasePrice: newUnitRateDisplay,
+                        totalAmount: newTotal,
+                        netPayableAmount: newNetPayable,
+                      }
+                    : tx
+                );
+
+                // Sync linked product costPrice so Balance Sheet Closing Stock matches exact base amount
+                const prodId = Number(targetRow.productId || 0);
+                const prodBarcode = String(targetRow.barcode || '').trim();
+                const linkedProd = memoryStore.products.find(
+                  (prod) =>
+                    (prodId > 0 && Number(prod.id) === prodId) ||
+                    (prodBarcode && String(prod.barcode || '').trim() === prodBarcode)
+                );
+                let prodSummary = '';
+                if (linkedProd) {
+                  const oldCost = Number(linkedProd.costPrice || 0);
+                  const diff = TARGET_BASE - oldBase; // +0.48
+                  const denomQty =
+                    Number(linkedProd.stock || 0) > 0 ? Number(linkedProd.stock) : qty;
+                  const nextCost =
+                    Math.abs(denomQty - qty) < 0.001 && Math.abs(oldBase - 6169) < 0.05
+                      ? exactUnitCost
+                      : denomQty > 0 && Math.abs(diff) > 0.001
+                      ? Number((oldCost + diff / denomQty).toFixed(6))
+                      : exactUnitCost;
+
+                  if (Math.abs(nextCost - oldCost) > 0.0000001) {
+                    const { error: prodErr } = await supabase
+                      .from('products')
+                      .update({ costPrice: nextCost })
+                      .eq('id', Number(linkedProd.id));
+                    if (prodErr) {
+                      hadError = true;
+                      console.error(`[Supabase Repair Error] update ${TARGET_REF} product costPrice:`, prodErr);
+                    } else {
+                      memoryStore.products = memoryStore.products.map((prod) =>
+                        Number(prod.id) === Number(linkedProd.id)
+                          ? { ...prod, costPrice: nextCost }
+                          : prod
+                      );
+                      prodSummary = ` Unit Cost ₹${oldCost} -> ₹${nextCost}.`;
+                    }
+                  }
+                }
+
+                txSummary = `${TARGET_REF}: Base ₹${oldBase.toFixed(2)} -> ₹${TARGET_BASE.toFixed(2)}, Rate(WD) ₹${newUnitRateDisplay.toFixed(2)}, GST unchanged ₹${effectiveGst.toFixed(2)}, Total ₹${newTotal.toFixed(2)}.${prodSummary}`;
+              }
+
+              if (!hadError) {
+                const auditEntry: AdminAuditLog = {
+                  id: MIGRATION_ID,
+                  timestamp: getIstDateTimeStr(),
+                  action: 'PURCHASE_AMOUNT_ADJUSTED',
+                  performedBy: 'SYSTEM ADMIN',
+                  details: txSummary,
+                };
+                await supabase
+                  .from('audit_logs')
+                  .upsert([auditEntry])
+                  .then(() => null, () => null);
+                memoryStore.auditLogs = [auditEntry, ...memoryStore.auditLogs];
+                saveStoreToDisk();
+                console.log(`[Supabase Repair] ${auditEntry.details}`);
+              } else {
+                didRunFixPur202606300011Once = false;
+              }
+            }
+          }
+        } catch (fixPurErr) {
+          didRunFixPur202606300011Once = false;
+          console.error('[Supabase Migration Error] fix PUR-20260630-0011:', fixPurErr);
+        }
+      }
+
+      // One-time guarded correction: update MIKOZEN 1 KG (PUR-20260714-0013, #890100459226)
+      // Total from ₹48,000.00 to ₹48,000.01 by setting Base ₹45,714.29 + Manual GST ₹2,285.72 (C: ₹1,142.86, S: ₹1,142.86)
+      if (
+        !didRunFixMikozenTotal4800001Once &&
+        !p.error &&
+        Array.isArray(p.data) &&
+        supabase &&
+        supabaseStatus.connected
+      ) {
+        didRunFixMikozenTotal4800001Once = true;
+        try {
+          const MIGRATION_ID = 'mig-fix-mikozen-total-4800001-2026-12-24';
+          const { data: migCheck, error: migCheckErr } = await supabase
+            .from('audit_logs')
+            .select('id')
+            .eq('id', MIGRATION_ID)
+            .limit(1);
+
+          if (!migCheckErr && (!Array.isArray(migCheck) || migCheck.length === 0)) {
+            const TARGET_REF = 'PUR-20260714-0013';
+            const TARGET_BASE = 45714.29;
+            const TARGET_GST = 2285.72;
+            const TARGET_CGST = 1142.86;
+            const TARGET_SGST = 1142.86;
+            const TARGET_TOTAL = 48000.01;
+            const REASON = 'Adjusted total from ₹48000.00 to ₹48000.01 (Base ₹45714.29 + GST ₹2285.72)';
+            const r2 = (n: number) => Math.round((Number(n || 0) + Number.EPSILON) * 100) / 100;
+
+            const isMikozenTarget = (r: { purchaseRef?: unknown; barcode?: unknown; productName?: unknown }): boolean => {
+              const ref = String(r.purchaseRef || '').trim().toUpperCase();
+              const bc = String(r.barcode || '').trim();
+              const nm = String(r.productName || '').trim().toLowerCase();
+              return ref === TARGET_REF || bc === '890100459226' || /^mikozen\s*1\s*kg$/i.test(nm);
+            };
+
+            const { data: ptRows, error: ptFetchErr } = await supabase
+              .from('purchase_transactions')
+              .select('*')
+              .limit(2000);
+
+            if (ptFetchErr) {
+              didRunFixMikozenTotal4800001Once = false;
+              console.error('[Supabase Repair Error] fetch MIKOZEN for ₹48,000.01 fix:', ptFetchErr);
+            } else {
+              const candidates = Array.isArray(ptRows) ? ptRows.filter(isMikozenTarget) : [];
+              const targetRow =
+                candidates.find((r) => String(r.purchaseRef || '').trim().toUpperCase() === TARGET_REF) ||
+                candidates.find((r) => Math.abs(Number(r.totalAmount || 0) - 48000) < 1) ||
+                candidates[0] ||
+                null;
+              let hadError = false;
+              let txSummary = 'MIKOZEN 1 KG (PUR-20260714-0013) not found in purchase_transactions';
+
+              if (targetRow) {
+                const rowId = String(targetRow.id);
+                const qty = Number(targetRow.addedQuantity || 400) || 400;
+                const oldBase = Number(targetRow.baseAmount || 0);
+                const oldTotal = Number(targetRow.totalAmount || 0);
+                const commAmt = Number(targetRow.commissionAmount || 0);
+                const deductedComm =
+                  commAmt > 0 && (targetRow.commissionMode || 'DEDUCT_BILL') === 'DEDUCT_BILL'
+                    ? r2(Math.min(TARGET_TOTAL, commAmt))
+                    : 0;
+                const newNetPayable = r2(Math.max(0, TARGET_TOTAL - deductedComm));
+                const exactUnitCost = Number((TARGET_BASE / qty).toFixed(6)); // 114.285725 for 400 units
+
+                const { error: updErr } = await supabase
+                  .from('purchase_transactions')
+                  .update({
+                    baseAmount: TARGET_BASE,
+                    cgstAmount: TARGET_CGST,
+                    sgstAmount: TARGET_SGST,
+                    totalGstAmount: TARGET_GST,
+                    totalAmount: TARGET_TOTAL,
+                    netPayableAmount: newNetPayable,
+                    isManualGst: true,
+                    manualGstPaid: TARGET_GST,
+                    autoGstAmount: 2285.71,
+                    gstAdjustmentReason: REASON,
+                  })
+                  .eq('id', rowId);
+
+                if (updErr) {
+                  const { error: fallbackErr } = await supabase
+                    .from('purchase_transactions')
+                    .update({
+                      baseAmount: TARGET_BASE,
+                      cgstAmount: TARGET_CGST,
+                      sgstAmount: TARGET_SGST,
+                      totalGstAmount: TARGET_GST,
+                      totalAmount: TARGET_TOTAL,
+                    })
+                    .eq('id', rowId);
+                  if (fallbackErr) {
+                    hadError = true;
+                    console.error('[Supabase Repair Error] update MIKOZEN ₹48,000.01:', fallbackErr);
+                  }
+                }
+
+                // Update PURCHASE_TRANSACTION audit mirror rows so both sources stay 100% consistent
+                const { data: purchaseAuditRows, error: auditFetchErr } = await supabase
+                  .from('audit_logs')
+                  .select('id, details')
+                  .eq('action', 'PURCHASE_TRANSACTION')
+                  .limit(1000);
+
+                if (!auditFetchErr && Array.isArray(purchaseAuditRows)) {
+                  const marker = '[PURCHASE_TX:';
+                  for (const row of purchaseAuditRows) {
+                    const details = String(row.details || '');
+                    const start = details.indexOf(marker);
+                    if (start === -1) continue;
+                    const jsonStart = start + marker.length;
+                    const end = details.indexOf('}]', jsonStart);
+                    if (end === -1) continue;
+                    try {
+                      const rawObj = JSON.parse(details.slice(jsonStart, end + 1));
+                      if (String(rawObj?.id || '') === rowId || isMikozenTarget(rawObj)) {
+                        const updatedObj = {
+                          ...rawObj,
+                          baseAmount: TARGET_BASE,
+                          cgstAmount: TARGET_CGST,
+                          sgstAmount: TARGET_SGST,
+                          totalGstAmount: TARGET_GST,
+                          totalAmount: TARGET_TOTAL,
+                          netPayableAmount: newNetPayable,
+                          isManualGst: true,
+                          manualGstPaid: TARGET_GST,
+                          autoGstAmount: 2285.71,
+                          gstAdjustmentReason: REASON,
+                        };
+                        const summary = `${updatedObj.purchaseRef} | ${updatedObj.entryType} | +${updatedObj.addedQuantity} ${updatedObj.unit} "${updatedObj.productName}" (Total: ₹${TARGET_TOTAL.toFixed(2)})`;
+                        const nextDetails = `[PURCHASE_TX:${JSON.stringify(updatedObj)}] ${summary}`;
+                        await supabase
+                          .from('audit_logs')
+                          .update({ details: nextDetails })
+                          .eq('id', String(row.id))
+                          .then(() => null, () => null);
+                      }
+                    } catch {
+                      // Ignore malformed mirror JSON
+                    }
+                  }
+                }
+
+                // Update in-memory purchase list immediately
+                memoryStore.purchaseTransactions = memoryStore.purchaseTransactions.map((tx) =>
+                  tx.id === rowId || isMikozenTarget(tx)
+                    ? {
+                        ...tx,
+                        baseAmount: TARGET_BASE,
+                        cgstAmount: TARGET_CGST,
+                        sgstAmount: TARGET_SGST,
+                        totalGstAmount: TARGET_GST,
+                        totalAmount: TARGET_TOTAL,
+                        netPayableAmount: newNetPayable,
+                        isManualGst: true,
+                        manualGstPaid: TARGET_GST,
+                        autoGstAmount: 2285.71,
+                        gstAdjustmentReason: REASON,
+                      }
+                    : tx
+                );
+
+                // Sync MIKOZEN 1 KG product costPrice so Balance Sheet Closing Stock matches exact ₹45,714.29
+                const prodId = Number(targetRow.productId || 0);
+                const mikozenProd = memoryStore.products.find(
+                  (prod) =>
+                    (prodId > 0 && Number(prod.id) === prodId) ||
+                    String(prod.barcode || '').trim() === '890100459226' ||
+                    /^mikozen\s*1\s*kg$/i.test(String(prod.name || '').trim())
+                );
+                let prodSummary = '';
+                if (mikozenProd) {
+                  const oldCost = Number(mikozenProd.costPrice || 0);
+                  const diff = TARGET_BASE - oldBase;
+                  const denomQty =
+                    Number(mikozenProd.stock || 0) > 0 ? Number(mikozenProd.stock) : qty;
+                  const nextCost =
+                    Math.abs(denomQty - qty) < 0.001
+                      ? exactUnitCost
+                      : denomQty > 0 && Math.abs(diff) > 0.001
+                      ? Number((oldCost + diff / denomQty).toFixed(6))
+                      : exactUnitCost;
+
+                  if (Math.abs(nextCost - oldCost) > 0.0000001) {
+                    const { error: prodErr } = await supabase
+                      .from('products')
+                      .update({ costPrice: nextCost })
+                      .eq('id', Number(mikozenProd.id));
+                    if (prodErr) {
+                      hadError = true;
+                      console.error('[Supabase Repair Error] update MIKOZEN 1 KG costPrice:', prodErr);
+                    } else {
+                      memoryStore.products = memoryStore.products.map((prod) =>
+                        Number(prod.id) === Number(mikozenProd.id)
+                          ? { ...prod, costPrice: nextCost }
+                          : prod
+                      );
+                      prodSummary = ` Unit Cost ₹${oldCost} -> ₹${nextCost}.`;
+                    }
+                  }
+                }
+
+                txSummary = `MIKOZEN 1 KG (${TARGET_REF}): Total ₹${oldTotal.toFixed(2)} -> ₹${TARGET_TOTAL.toFixed(2)}, Base ₹${oldBase.toFixed(2)} -> ₹${TARGET_BASE.toFixed(2)}, GST ₹${TARGET_GST.toFixed(2)} (C: ₹${TARGET_CGST.toFixed(2)}, S: ₹${TARGET_SGST.toFixed(2)}).${prodSummary}`;
+              }
+
+              if (!hadError) {
+                const auditEntry: AdminAuditLog = {
+                  id: MIGRATION_ID,
+                  timestamp: getIstDateTimeStr(),
+                  action: 'PURCHASE_AMOUNT_ADJUSTED',
+                  performedBy: 'SYSTEM ADMIN',
+                  details: txSummary,
+                };
+                await supabase
+                  .from('audit_logs')
+                  .upsert([auditEntry])
+                  .then(() => null, () => null);
+                memoryStore.auditLogs = [auditEntry, ...memoryStore.auditLogs];
+                saveStoreToDisk();
+                console.log(`[Supabase Repair] ${auditEntry.details}`);
+              } else {
+                didRunFixMikozenTotal4800001Once = false;
+              }
+            }
+          }
+        } catch (mikozenTotalErr) {
+          didRunFixMikozenTotal4800001Once = false;
+          console.error('[Supabase Migration Error] fix MIKOZEN ₹48,000.01:', mikozenTotalErr);
         }
       }
 
@@ -4317,10 +5717,64 @@ function normalizePurchaseTransaction(raw: Partial<PurchaseTransaction>): Purcha
     raw.commissionMode === 'SEPARATE_BANK' || raw.commissionMode === 'SEPARATE_CASH'
       ? raw.commissionMode
       : 'DEDUCT_BILL';
+  const r2Local = (n: number): number => Number((Number.isFinite(n) ? n : 0).toFixed(2));
+  const rawManualGst = raw.manualGstPaid;
+  const parsedManualGst =
+    rawManualGst !== undefined &&
+    rawManualGst !== null &&
+    String(rawManualGst).trim() !== '' &&
+    Number.isFinite(Number(rawManualGst)) &&
+    Number(rawManualGst) >= 0
+      ? r2Local(Number(rawManualGst))
+      : undefined;
+  const isManualGst = Boolean(raw.isManualGst);
+  const resolvedBase = r2Local(raw.baseAmount !== undefined ? Number(raw.baseAmount) : computedBase);
+  const resolvedAutoGst =
+    raw.autoGstAmount !== undefined &&
+    raw.autoGstAmount !== null &&
+    String(raw.autoGstAmount).trim() !== '' &&
+    Number.isFinite(Number(raw.autoGstAmount)) &&
+    Number(raw.autoGstAmount) >= 0
+      ? r2Local(Number(raw.autoGstAmount))
+      : undefined;
+
+  let resolvedTotalGst = r2Local(
+    raw.totalGstAmount !== undefined ? Number(raw.totalGstAmount) : computedGst
+  );
+  let resolvedTotalAmt = r2Local(totalAmt);
+  if (isManualGst && parsedManualGst !== undefined) {
+    resolvedTotalGst = parsedManualGst;
+    resolvedTotalAmt = r2Local(resolvedBase + resolvedTotalGst);
+  }
+
+  let resolvedCgst: number;
+  let resolvedSgst: number;
+  const hasRawC =
+    raw.cgstAmount !== undefined &&
+    raw.cgstAmount !== null &&
+    Number.isFinite(Number(raw.cgstAmount)) &&
+    Number(raw.cgstAmount) >= 0;
+  const hasRawS =
+    raw.sgstAmount !== undefined &&
+    raw.sgstAmount !== null &&
+    Number.isFinite(Number(raw.sgstAmount)) &&
+    Number(raw.sgstAmount) >= 0;
+  if (
+    hasRawC &&
+    hasRawS &&
+    Math.abs(r2Local(Number(raw.cgstAmount) + Number(raw.sgstAmount)) - resolvedTotalGst) < 0.001
+  ) {
+    resolvedCgst = r2Local(Number(raw.cgstAmount));
+    resolvedSgst = r2Local(Number(raw.sgstAmount));
+  } else {
+    resolvedCgst = r2Local(resolvedTotalGst / 2);
+    resolvedSgst = r2Local(resolvedTotalGst - resolvedCgst);
+  }
+
   const netPayableAmount =
     commissionAmount > 0 && commissionMode === 'DEDUCT_BILL'
-      ? Number(Math.max(0, totalAmt - commissionAmount).toFixed(2))
-      : Number(totalAmt.toFixed(2));
+      ? r2Local(Math.max(0, resolvedTotalAmt - commissionAmount))
+      : resolvedTotalAmt;
 
   return {
     id: String(raw.id || `pur-${Date.now()}-${Math.floor(Math.random() * 1000)}`),
@@ -4343,20 +5797,14 @@ function normalizePurchaseTransaction(raw: Partial<PurchaseTransaction>): Purcha
     newStock: Number(newStock.toFixed(3)),
     purchasePrice: Number(unitPrice.toFixed(2)),
     gstPercent: Number(gstPct.toFixed(2)),
-    baseAmount: Number((raw.baseAmount !== undefined ? raw.baseAmount : computedBase).toFixed(2)),
-    cgstAmount: Number((raw.cgstAmount !== undefined ? raw.cgstAmount : computedGst / 2).toFixed(2)),
-    sgstAmount: Number((raw.sgstAmount !== undefined ? raw.sgstAmount : computedGst / 2).toFixed(2)),
-    totalGstAmount: Number((raw.totalGstAmount !== undefined ? raw.totalGstAmount : computedGst).toFixed(2)),
-    totalAmount: Number(totalAmt.toFixed(2)),
-    isManualGst: Boolean(raw.isManualGst),
-    manualGstPaid:
-      raw.manualGstPaid !== undefined && Number.isFinite(Number(raw.manualGstPaid))
-        ? Number(Number(raw.manualGstPaid).toFixed(2))
-        : undefined,
-    autoGstAmount:
-      raw.autoGstAmount !== undefined && Number.isFinite(Number(raw.autoGstAmount))
-        ? Number(Number(raw.autoGstAmount).toFixed(2))
-        : undefined,
+    baseAmount: resolvedBase,
+    cgstAmount: resolvedCgst,
+    sgstAmount: resolvedSgst,
+    totalGstAmount: resolvedTotalGst,
+    totalAmount: resolvedTotalAmt,
+    isManualGst,
+    manualGstPaid: parsedManualGst,
+    autoGstAmount: resolvedAutoGst,
     gstAdjustmentReason: raw.gstAdjustmentReason ? String(raw.gstAdjustmentReason).trim() : '',
     commissionType,
     commissionPercent,
@@ -4453,13 +5901,57 @@ function mergePurchaseAuditFields(
   fromAudit: PurchaseTransaction
 ): PurchaseTransaction {
   if (!existing) return fromAudit;
+  const r2Local = (n: number): number => Number((Number.isFinite(n) ? n : 0).toFixed(2));
+  const pickValidNum = (v: unknown): number | undefined => {
+    if (v === undefined || v === null || String(v).trim() === '') return undefined;
+    const n = Number(v);
+    return Number.isFinite(n) && n >= 0 ? r2Local(n) : undefined;
+  };
+  const mergedIsManualGst = Boolean(existing.isManualGst || fromAudit.isManualGst);
+  const existingManual = pickValidNum(existing.manualGstPaid);
+  const auditManual = pickValidNum(fromAudit.manualGstPaid);
+  const mergedManualGstPaid =
+    existingManual !== undefined ? existingManual : auditManual;
+  const mergedAutoGst =
+    pickValidNum(existing.autoGstAmount) ??
+    pickValidNum(fromAudit.autoGstAmount) ??
+    (mergedIsManualGst && !existing.isManualGst ? r2Local(existing.totalGstAmount) : undefined);
+
+  let gstOverride: Partial<PurchaseTransaction> = {};
+  if (mergedIsManualGst && mergedManualGstPaid !== undefined) {
+    const baseAmt =
+      Number(existing.baseAmount || 0) > 0
+        ? r2Local(Number(existing.baseAmount))
+        : r2Local(Math.max(0, Number(existing.totalAmount || 0) - Number(existing.totalGstAmount || 0)));
+    const existSplitMatches =
+      Math.abs(r2Local(Number(existing.cgstAmount || 0) + Number(existing.sgstAmount || 0)) - mergedManualGstPaid) < 0.001;
+    const auditSplitMatches =
+      Math.abs(r2Local(Number(fromAudit.cgstAmount || 0) + Number(fromAudit.sgstAmount || 0)) - mergedManualGstPaid) < 0.001;
+    const c = existSplitMatches
+      ? r2Local(Number(existing.cgstAmount))
+      : auditSplitMatches
+      ? r2Local(Number(fromAudit.cgstAmount))
+      : r2Local(mergedManualGstPaid / 2);
+    const s = existSplitMatches
+      ? r2Local(Number(existing.sgstAmount))
+      : auditSplitMatches
+      ? r2Local(Number(fromAudit.sgstAmount))
+      : r2Local(mergedManualGstPaid - c);
+    gstOverride = {
+      baseAmount: baseAmt,
+      totalGstAmount: mergedManualGstPaid,
+      cgstAmount: c,
+      sgstAmount: s,
+      totalAmount: r2Local(baseAmt + mergedManualGstPaid),
+    };
+  }
+
   return normalizePurchaseTransaction({
     ...existing,
-    isManualGst: Boolean(existing.isManualGst || fromAudit.isManualGst),
-    manualGstPaid:
-      existing.manualGstPaid !== undefined ? existing.manualGstPaid : fromAudit.manualGstPaid,
-    autoGstAmount:
-      existing.autoGstAmount !== undefined ? existing.autoGstAmount : fromAudit.autoGstAmount,
+    ...gstOverride,
+    isManualGst: mergedIsManualGst,
+    manualGstPaid: mergedManualGstPaid,
+    autoGstAmount: mergedAutoGst,
     gstAdjustmentReason: existing.gstAdjustmentReason || fromAudit.gstAdjustmentReason || '',
     commissionType:
       Number(existing.commissionAmount || 0) > 0
