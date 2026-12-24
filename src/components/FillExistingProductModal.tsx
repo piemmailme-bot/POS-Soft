@@ -109,7 +109,7 @@ export const FillExistingProductModal: React.FC<FillExistingProductModalProps> =
   const [hsnCode, setHsnCode] = useState<string>('3105');
   const [supplierId, setSupplierId] = useState<string>('');
   const [supplierInvoiceNo, setSupplierInvoiceNo] = useState<string>('');
-  const [paymentStatus, setPaymentStatus] = useState<PurchasePaymentStatus>('BANK_UPI');
+  const [paymentStatus, setPaymentStatus] = useState<PurchasePaymentStatus>('CREDIT');
   const [useWeightedAverage, setUseWeightedAverage] = useState<boolean>(true);
   const [supplierNote, setSupplierNote] = useState<string>('');
   const [commissionType, setCommissionType] = useState<PurchaseCommissionType>('NONE');
@@ -183,7 +183,7 @@ export const FillExistingProductModal: React.FC<FillExistingProductModalProps> =
     setSupplierNote('');
     setSupplierId('');
     setSupplierInvoiceNo('');
-    setPaymentStatus('BANK_UPI');
+    setPaymentStatus('CREDIT');
     setUseWeightedAverage(true);
     setCommissionType('NONE');
     setCommissionInput('');
@@ -1174,10 +1174,10 @@ export const FillExistingProductModal: React.FC<FillExistingProductModalProps> =
                           : 'bg-white border-emerald-400 text-emerald-950 focus:ring-emerald-500'
                       }`}
                     >
+                      <option value="CREDIT">On Credit (Creditor)</option>
                       <option value="BANK_UPI">Bank / NEFT / UPI</option>
                       <option value="CASH">Cash Drawer</option>
                       <option value="ADVANCE">From Advance</option>
-                      <option value="CREDIT">On Credit (Creditor)</option>
                     </select>
                   </div>
                   <div>

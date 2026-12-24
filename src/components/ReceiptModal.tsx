@@ -108,6 +108,11 @@ export const ReceiptModal: React.FC<ReceiptModalProps> = ({
       type: result.ok ? 'success' : 'error',
       text: result.message,
     });
+    if (!result.ok && result.fallbackRecommended) {
+      window.setTimeout(() => {
+        printElement('printable-receipt', paperFormat);
+      }, 150);
+    }
   };
 
   const handleToggleAutoPrint = (checked: boolean) => {
@@ -442,20 +447,29 @@ export const ReceiptModal: React.FC<ReceiptModalProps> = ({
         <div className="p-3.5 bg-slate-50 border-t border-slate-200 space-y-2.5">
           {directPrintNotice && (
             <div
-              className={`px-3 py-1.5 rounded-lg text-[11px] font-semibold border ${
+              className={`px-3 py-2 rounded-lg text-[11px] font-semibold border flex flex-wrap items-center justify-between gap-2 ${
                 directPrintNotice.type === 'success'
                   ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
-                  : 'bg-amber-50 border-amber-200 text-amber-900'
+                  : 'bg-amber-50 border-amber-300 text-amber-950'
               }`}
             >
-              {directPrintNotice.text}
+              <span>{directPrintNotice.text}</span>
+              {directPrintNotice.type === 'error' && (
+                <button
+                  type="button"
+                  onClick={handlePrint}
+                  className="px-2.5 py-1 bg-slate-900 hover:bg-slate-800 text-white rounded text-[10.5px] font-bold shrink-0 cursor-pointer"
+                >
+                  {paperFormat === 'A4' ? 'Print (A4)' : `Print Thermal (${paperFormat})`}
+                </button>
+              )}
             </div>
           )}
 
           {showPrinterGuide && (
             <div className="p-3 rounded-xl bg-slate-900 text-slate-100 text-[11px] space-y-1.5 border border-slate-700">
               <div className="font-bold text-emerald-300 flex items-center justify-between">
-                <span>How to Print Directly to Printer (Skip PDF &amp; Print Dialog)</span>
+                <span>How to Print Directly to Your Thermal Printer</span>
                 <button
                   type="button"
                   onClick={() => setShowPrinterGuide(false)}
@@ -465,8 +479,9 @@ export const ReceiptModal: React.FC<ReceiptModalProps> = ({
                 </button>
               </div>
               <p className="text-slate-300 leading-relaxed">
-                <strong>1. Stop Saving as PDF:</strong> Click <strong>Print ({paperFormat})</strong> → change{' '}
-                <strong>Destination</strong> from <em>Save as PDF</em> to your <strong>Thermal / POS Printer</strong> → click Print once. Chrome remembers your printer automatically.
+                <strong>1. Standard USB Thermal Printer (Recommended):</strong> Click{' '}
+                <strong>{paperFormat === 'A4' ? 'Print (A4)' : `Print Thermal (${paperFormat})`}</strong> → select your{' '}
+                <strong>Thermal / POS Printer</strong> (Epson, TVS, Xprinter, Rugtek, etc.) once. Chrome remembers it automatically. Set <strong>Scale: 100% / Default</strong> and uncheck <strong>Background graphics</strong>.
               </p>
               <p className="text-slate-300 leading-relaxed">
                 <strong>2. Instant Zero-Dialog Auto Print (POS Counter):</strong> Launch Chrome with{' '}
@@ -477,7 +492,7 @@ export const ReceiptModal: React.FC<ReceiptModalProps> = ({
               </p>
               {isDirectThermalSupported() && (
                 <p className="text-slate-300 leading-relaxed">
-                  <strong>3. USB / Serial Thermal Printer:</strong> Click <strong>Direct Thermal</strong> to send ESC/POS commands straight to a connected COM/USB-Serial printer with zero dialog.
+                  <strong>3. Raw COM / Serial / Bluetooth SPP Only:</strong> Click <strong>Direct Serial</strong> only if your printer appears as a COM/Serial port in Windows Device Manager (normal USB printer drivers will show &ldquo;No compatible devices found&rdquo; in Chrome&rsquo;s serial picker).
                 </p>
               )}
             </div>
@@ -491,7 +506,7 @@ export const ReceiptModal: React.FC<ReceiptModalProps> = ({
                 className="px-3 py-2 bg-slate-900 hover:bg-slate-800 text-white rounded-lg text-xs font-semibold flex items-center gap-1.5 transition-colors shadow cursor-pointer"
               >
                 <Printer className="w-3.5 h-3.5 text-emerald-300" />
-                <span>Print ({paperFormat})</span>
+                <span>{paperFormat === 'A4' ? 'Print (A4)' : `Print Thermal (${paperFormat})`}</span>
               </button>
 
               {isDirectThermalSupported() && (
@@ -500,10 +515,10 @@ export const ReceiptModal: React.FC<ReceiptModalProps> = ({
                   onClick={handleDirectThermalPrint}
                   disabled={isDirectPrinting}
                   className="px-2.5 py-2 bg-amber-500 hover:bg-amber-600 disabled:opacity-60 text-slate-950 rounded-lg text-xs font-bold flex items-center gap-1 transition-colors shadow-xs cursor-pointer"
-                  title="Send ESC/POS directly to USB/Serial thermal printer with zero dialog"
+                  title="Only for COM / USB-Serial / Bluetooth-SPP ESC/POS printers. Standard Windows USB printers should use Print Thermal."
                 >
                   <Zap className="w-3.5 h-3.5" />
-                  <span>{isDirectPrinting ? 'Printing...' : 'Direct Thermal'}</span>
+                  <span>{isDirectPrinting ? 'Connecting...' : 'Direct Serial'}</span>
                 </button>
               )}
 

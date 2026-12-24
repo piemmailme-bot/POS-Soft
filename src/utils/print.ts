@@ -75,7 +75,7 @@ export const printElement = (elementId: string, paperFormat?: PrintPaperFormat) 
   window.print();
 
   // Safety fallback cleanup in case afterprint does not fire
-  window.setTimeout(cleanup, 1500);
+  window.setTimeout(cleanup, 3000);
 };
 
 // Direct ESC/POS Thermal Printing via Web Serial API (Zero Print Dialog / Zero PDF in Chrome & Edge)
@@ -89,11 +89,19 @@ export const printReceiptDirectThermal = async (
   invoice: CompleteInvoice,
   society: SocietyProfile,
   paperFormat: PrintPaperFormat = '80mm'
-): Promise<{ ok: boolean; message: string }> => {
+): Promise<{
+  ok: boolean;
+  message: string;
+  code?: 'NO_DEVICE' | 'NOT_SUPPORTED' | 'ERROR';
+  fallbackRecommended?: boolean;
+}> => {
   if (!isDirectThermalSupported()) {
     return {
       ok: false,
-      message: 'Direct USB/Serial thermal printing requires Chrome or Edge on desktop.',
+      code: 'NOT_SUPPORTED',
+      fallbackRecommended: true,
+      message:
+        'Direct COM/Serial printing is not available in this browser. Use Print Thermal instead.',
     };
   }
 
@@ -194,11 +202,21 @@ export const printReceiptDirectThermal = async (
   } catch (err: any) {
     cachedSerialPort = null;
     if (err?.name === 'NotFoundError') {
-      return { ok: false, message: 'No serial thermal printer selected.' };
+      return {
+        ok: false,
+        code: 'NO_DEVICE',
+        fallbackRecommended: true,
+        message:
+          'No COM/Serial port was found because your thermal printer uses the standard Windows USB driver. Use Print Thermal to print directly to it (it prints cleanly and remembers your printer).',
+      };
     }
     return {
       ok: false,
-      message: err?.message || 'Unable to connect to USB/Serial thermal printer.',
+      code: 'ERROR',
+      fallbackRecommended: true,
+      message:
+        err?.message ||
+        'Unable to connect to COM/Serial thermal printer. Use Print Thermal instead.',
     };
   }
 };

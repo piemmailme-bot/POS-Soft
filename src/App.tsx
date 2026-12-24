@@ -2325,7 +2325,7 @@ export default function App() {
       supplierId: purchaseMeta?.supplierId,
       supplierName: purchaseMeta?.supplierName || matchedSupplier?.name,
       supplierInvoiceNo: purchaseMeta?.supplierInvoiceNo,
-      paymentStatus: purchaseMeta?.paymentStatus || 'BANK_UPI',
+      paymentStatus: purchaseMeta?.paymentStatus || 'CREDIT',
       supplierNote: purchaseMeta?.supplierNote || 'New product addition',
       commissionType: purchaseMeta?.commissionType,
       commissionPercent: purchaseMeta?.commissionPercent,
@@ -2466,7 +2466,7 @@ export default function App() {
       supplierId: options?.supplierId,
       supplierName: options?.supplierName,
       supplierInvoiceNo: options?.supplierInvoiceNo,
-      paymentStatus: options?.paymentStatus,
+      paymentStatus: options?.paymentStatus || 'CREDIT',
       commissionType: options?.commissionType,
       commissionPercent: options?.commissionPercent,
       commissionAmount: options?.commissionAmount,
@@ -3046,6 +3046,8 @@ export default function App() {
               ledger={ledger}
               categories={categories}
               purchaseTransactions={purchaseTransactions}
+              partyAccounts={partyAccounts}
+              societyName={society.name}
               onViewInvoice={(inv) => setCurrentReceiptInvoice(inv)}
             />
           )}

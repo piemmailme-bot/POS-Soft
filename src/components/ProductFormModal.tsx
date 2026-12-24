@@ -151,7 +151,7 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
   const [purchaseDate, setPurchaseDate] = useState<string>(todayIst);
   const [supplierId, setSupplierId] = useState('');
   const [supplierInvoiceNo, setSupplierInvoiceNo] = useState('');
-  const [paymentStatus, setPaymentStatus] = useState<PurchasePaymentStatus>('BANK_UPI');
+  const [paymentStatus, setPaymentStatus] = useState<PurchasePaymentStatus>('CREDIT');
   const [supplierNote, setSupplierNote] = useState('');
   const [commissionType, setCommissionType] = useState<PurchaseCommissionType>('NONE');
   const [commissionInput, setCommissionInput] = useState('');
@@ -448,7 +448,7 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
     setGstAdjustmentReason('');
     setSupplierId('');
     setSupplierInvoiceNo('');
-    setPaymentStatus('BANK_UPI');
+    setPaymentStatus('CREDIT');
     setSupplierNote('');
     setCommissionType('NONE');
     setCommissionInput('');
@@ -1871,10 +1871,10 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
                               : 'bg-white border-emerald-400 text-emerald-950 focus:ring-emerald-500'
                           }`}
                         >
+                          <option value="CREDIT">On Credit (Creditor)</option>
                           <option value="BANK_UPI">Bank / NEFT / UPI</option>
                           <option value="CASH">Cash Drawer</option>
                           <option value="ADVANCE">From Advance</option>
-                          <option value="CREDIT">On Credit (Creditor)</option>
                         </select>
                       </div>
 

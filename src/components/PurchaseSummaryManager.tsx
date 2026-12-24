@@ -28,7 +28,7 @@ import {
   Calendar,
   ArrowLeftRight
 } from 'lucide-react';
-import { Product, SaleTransactionItem, CompleteInvoice, PurchaseTransaction, PurchaseEntryType } from '../types';
+import { Product, SaleTransactionItem, CompleteInvoice, PurchaseTransaction, PurchaseEntryType, PartyAccount } from '../types';
 import {
   exportLedgerToCsv,
   exportGstRefundReportToCsv,
@@ -43,6 +43,8 @@ interface PurchaseSummaryManagerProps {
   ledger: SaleTransactionItem[];
   categories: string[];
   purchaseTransactions?: PurchaseTransaction[];
+  partyAccounts?: PartyAccount[];
+  societyName?: string;
   onViewInvoice?: (invoice: CompleteInvoice) => void;
 }
 
@@ -51,6 +53,8 @@ export const PurchaseSummaryManager: React.FC<PurchaseSummaryManagerProps> = ({
   ledger,
   categories,
   purchaseTransactions = [],
+  partyAccounts = [],
+  societyName = 'Deganga CADPFSCS Ltd',
   onViewInvoice,
 }) => {
   const [activeView, setActiveView] = useState<'summary' | 'transactions' | 'gst_refund'>('summary');
@@ -558,6 +562,23 @@ export const PurchaseSummaryManager: React.FC<PurchaseSummaryManagerProps> = ({
   };
 
   // Filtered separate purchase transactions (respects category, date, search, entry type)
+  const supplierNameById = useMemo(() => {
+    const map = new Map<string, string>();
+    partyAccounts.forEach((p) => {
+      if (p.id && p.name) map.set(p.id, p.name.trim());
+    });
+    return map;
+  }, [partyAccounts]);
+
+  const resolveSupplierName = (tx: PurchaseTransaction): string => {
+    const direct = String(tx.supplierName || '').trim();
+    if (direct) return direct;
+    if (tx.supplierId && supplierNameById.has(tx.supplierId)) {
+      return supplierNameById.get(tx.supplierId)!;
+    }
+    return '';
+  };
+
   const filteredPurchaseTransactions = useMemo(() => {
     const q = searchQuery.toLowerCase().trim();
     return activePurchaseTransactions.filter((tx) => {
@@ -571,12 +592,13 @@ export const PurchaseSummaryManager: React.FC<PurchaseSummaryManagerProps> = ({
         return false;
       }
       if (q) {
-        const hay = `${tx.productName} ${tx.purchaseRef} ${tx.barcode} ${tx.category} ${tx.supplierName || ''} ${tx.supplierInvoiceNo || ''} ${tx.supplierNote || ''} ${tx.performedBy}`.toLowerCase();
+        const resolvedSupplier = resolveSupplierName(tx);
+        const hay = `${tx.productName} ${tx.purchaseRef} ${tx.barcode} ${tx.category} ${resolvedSupplier} ${tx.supplierInvoiceNo || ''} ${tx.supplierNote || ''} ${tx.performedBy}`.toLowerCase();
         if (!hay.includes(q)) return false;
       }
       return true;
     });
-  }, [activePurchaseTransactions, selectedCategory, purchaseEntryFilter, startDate, endDate, hasDateFilter, searchQuery]);
+  }, [activePurchaseTransactions, selectedCategory, purchaseEntryFilter, startDate, endDate, hasDateFilter, searchQuery, supplierNameById]);
 
   const purchaseTxTotals = useMemo(() => {
     return filteredPurchaseTransactions.reduce(
@@ -601,6 +623,275 @@ export const PurchaseSummaryManager: React.FC<PurchaseSummaryManagerProps> = ({
       { totalQty: 0, totalBase: 0, totalGst: 0, totalAmt: 0, creditAmt: 0, paidAmt: 0 }
     );
   }, [filteredPurchaseTransactions]);
+
+  const escapeHtml = (val: unknown): string =>
+    String(val ?? '')
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;')
+      .replace(/'/g, '&#39;');
+
+  const handlePrintPurchaseLedgerPdf = () => {
+    if (filteredPurchaseTransactions.length === 0) return;
+
+    document.querySelectorAll('.purchase-ledger-print-root').forEach((node) => node.remove());
+    const existingStyle = document.getElementById('dynamic-purchase-pdf-style');
+    if (existingStyle) existingStyle.remove();
+
+    const pageStyle = document.createElement('style');
+    pageStyle.id = 'dynamic-purchase-pdf-style';
+    pageStyle.textContent = `
+      @media print {
+        @page { size: A4 landscape; margin: 8mm; }
+        html, body { background: #ffffff !important; color: #000000 !important; margin: 0 !important; padding: 0 !important; }
+        #root { display: none !important; }
+        .purchase-ledger-print-root,
+        .purchase-ledger-print-root * {
+          visibility: visible !important;
+          color: #000000 !important;
+          background: transparent !important;
+          box-shadow: none !important;
+          text-shadow: none !important;
+          -webkit-print-color-adjust: exact !important;
+          print-color-adjust: exact !important;
+        }
+        .purchase-ledger-print-root {
+          position: static !important;
+          display: block !important;
+          width: 100% !important;
+          padding: 0 !important;
+          margin: 0 !important;
+          background: #ffffff !important;
+        }
+        .purchase-pdf-sheet {
+          font-family: Arial, Helvetica, 'Liberation Sans', sans-serif !important;
+          width: 100% !important;
+          font-size: 9.5px !important;
+          line-height: 1.28 !important;
+        }
+        .purchase-pdf-sheet table {
+          width: 100% !important;
+          border-collapse: collapse !important;
+          margin-top: 8px !important;
+        }
+        .purchase-pdf-sheet thead {
+          display: table-header-group !important;
+        }
+        .purchase-pdf-sheet th,
+        .purchase-pdf-sheet td {
+          border: 1px solid #000000 !important;
+          padding: 4px 5px !important;
+          text-align: left !important;
+          vertical-align: top !important;
+        }
+        .purchase-pdf-sheet th {
+          font-weight: 800 !important;
+          font-size: 8.5px !important;
+          text-transform: uppercase !important;
+          border-bottom: 2px solid #000000 !important;
+        }
+        .purchase-pdf-sheet td.num,
+        .purchase-pdf-sheet th.num {
+          text-align: right !important;
+          white-space: nowrap !important;
+          font-variant-numeric: tabular-nums !important;
+        }
+        .purchase-pdf-sheet td.center,
+        .purchase-pdf-sheet th.center {
+          text-align: center !important;
+          white-space: nowrap !important;
+        }
+        .purchase-pdf-sheet tr {
+          page-break-inside: avoid !important;
+        }
+        .purchase-pdf-sheet tfoot td {
+          font-weight: 800 !important;
+          border-top: 2px solid #000000 !important;
+        }
+      }
+    `;
+    document.head.appendChild(pageStyle);
+
+    const filterParts = [
+      `Type: ${
+        purchaseEntryFilter === 'ALL'
+          ? 'All Types'
+          : purchaseEntryFilter === 'NEW_PRODUCT'
+          ? 'Added (New Products)'
+          : purchaseEntryFilter === 'FILL_EXISTING'
+          ? 'Refill (Existing Stock)'
+          : 'Quick Refill'
+      }`,
+      `Category: ${selectedCategory}`,
+      hasDateFilter ? `Date: ${startDate || 'Start'} to ${endDate || 'End'}` : 'Date: All Time',
+      searchQuery.trim() ? `Search: "${searchQuery.trim()}"` : '',
+    ]
+      .filter(Boolean)
+      .join('  |  ');
+
+    const printedAt = new Date().toLocaleString('en-IN', {
+      timeZone: 'Asia/Kolkata',
+      day: '2-digit',
+      month: '2-digit',
+      year: 'numeric',
+      hour: '2-digit',
+      minute: '2-digit',
+    });
+
+    const rowsHtml = filteredPurchaseTransactions
+      .map((tx, idx) => {
+        const typeLabel = tx.entryType === 'NEW_PRODUCT' ? 'Added' : 'Refill';
+        const supplierLabel = resolveSupplierName(tx) || 'Not specified';
+        const gst = Number(tx.totalGstAmount || 0);
+        const base =
+          Number(tx.baseAmount || 0) > 0
+            ? Number(tx.baseAmount || 0)
+            : Math.max(0, Number(tx.totalAmount || 0) - gst);
+        const totalVal = r2(base + gst);
+        const payMode = resolvePaymentStatus(tx.paymentStatus);
+        const payLabel =
+          payMode === 'CREDIT'
+            ? 'Credit'
+            : payMode === 'ADVANCE'
+            ? 'Advance'
+            : payMode === 'CASH'
+            ? 'Cash'
+            : 'Bank/UPI';
+
+        return `
+          <tr>
+            <td class="center">${idx + 1}</td>
+            <td style="white-space:nowrap;">
+              <div style="font-weight:700;">${escapeHtml(tx.purchaseRef)}</div>
+              <div style="font-size:8.5px;">${escapeHtml(tx.purchaseDate)}</div>
+            </td>
+            <td class="center" style="font-weight:700;">${typeLabel}</td>
+            <td>
+              <div style="font-weight:700;">${escapeHtml(tx.productName)}</div>
+              <div style="font-size:8px;">${escapeHtml(tx.category)} · #${escapeHtml(tx.barcode)}${
+          tx.batchNo ? ` · B:${escapeHtml(tx.batchNo)}` : ''
+        }</div>
+            </td>
+            <td>
+              <div style="font-weight:700;">${escapeHtml(supplierLabel)}</div>
+              ${
+                tx.supplierInvoiceNo
+                  ? `<div style="font-size:8px;">Inv: ${escapeHtml(tx.supplierInvoiceNo)}</div>`
+                  : ''
+              }
+            </td>
+            <td class="center" style="white-space:nowrap;">
+              <div style="font-weight:700;">+${escapeHtml(tx.addedQuantity)} ${escapeHtml(tx.unit)}</div>
+              <div style="font-size:8px;">${escapeHtml(tx.previousStock)}→${escapeHtml(tx.newStock)}</div>
+            </td>
+            <td class="num">&#8377;${Number(tx.purchasePrice || 0).toFixed(2)}/${escapeHtml(tx.unit)}</td>
+            <td class="num">&#8377;${base.toFixed(2)}</td>
+            <td class="num">
+              <div>&#8377;${gst.toFixed(2)}</div>
+              <div style="font-size:8px;">${escapeHtml(tx.gstPercent)}%${tx.isManualGst ? ' (Manual)' : ''}</div>
+            </td>
+            <td class="num" style="font-weight:800;">&#8377;${totalVal.toFixed(2)}</td>
+            <td class="center" style="font-weight:700;">${payLabel}</td>
+            <td>${escapeHtml(tx.performedBy)}</td>
+          </tr>
+        `;
+      })
+      .join('');
+
+    const container = document.createElement('div');
+    container.className = 'purchase-ledger-print-root';
+    container.style.display = 'none';
+    container.innerHTML = `
+      <div class="purchase-pdf-sheet">
+        <div style="text-align:center;border-bottom:2px solid #000000;padding-bottom:6px;margin-bottom:6px;">
+          <div style="font-size:15px;font-weight:800;text-transform:uppercase;letter-spacing:0.5px;">${escapeHtml(
+            societyName
+          )}</div>
+          <div style="font-size:11.5px;font-weight:700;margin-top:2px;">INDIVIDUAL PURCHASE &amp; STOCK FILL LEDGER</div>
+          <div style="font-size:9px;margin-top:2px;">${escapeHtml(filterParts)}</div>
+          <div style="font-size:8.5px;margin-top:2px;">Printed on: ${escapeHtml(
+            printedAt
+          )}  |  Entries: ${filteredPurchaseTransactions.length}</div>
+        </div>
+        <div style="display:flex;justify-content:space-between;font-size:9.5px;font-weight:700;border:1px solid #000000;padding:4px 8px;margin-bottom:6px;">
+          <span>Total Base: &#8377;${purchaseTxTotals.totalBase.toLocaleString('en-IN', {
+            minimumFractionDigits: 2,
+            maximumFractionDigits: 2,
+          })}</span>
+          <span>Total Input GST: &#8377;${purchaseTxTotals.totalGst.toLocaleString('en-IN', {
+            minimumFractionDigits: 2,
+            maximumFractionDigits: 2,
+          })}</span>
+          <span>Total Purchase: &#8377;${purchaseTxTotals.totalAmt.toLocaleString('en-IN', {
+            minimumFractionDigits: 2,
+            maximumFractionDigits: 2,
+          })}</span>
+          <span>Paid: &#8377;${purchaseTxTotals.paidAmt.toLocaleString('en-IN', {
+            minimumFractionDigits: 2,
+            maximumFractionDigits: 2,
+          })}</span>
+          <span>Credit: &#8377;${purchaseTxTotals.creditAmt.toLocaleString('en-IN', {
+            minimumFractionDigits: 2,
+            maximumFractionDigits: 2,
+          })}</span>
+        </div>
+        <table>
+          <thead>
+            <tr>
+              <th class="center">#</th>
+              <th>Ref &amp; Date</th>
+              <th class="center">Type</th>
+              <th>Product</th>
+              <th>Company / Supplier</th>
+              <th class="center">Stock Fill</th>
+              <th class="num">Rate</th>
+              <th class="num">Base Amt</th>
+              <th class="num">Input GST</th>
+              <th class="num">Total</th>
+              <th class="center">Payment</th>
+              <th>Entered By</th>
+            </tr>
+          </thead>
+          <tbody>${rowsHtml}</tbody>
+          <tfoot>
+            <tr>
+              <td colspan="7" class="num">TOTAL (${filteredPurchaseTransactions.length} ${
+      filteredPurchaseTransactions.length === 1 ? 'ENTRY' : 'ENTRIES'
+    })</td>
+              <td class="num">&#8377;${purchaseTxTotals.totalBase.toLocaleString('en-IN', {
+                minimumFractionDigits: 2,
+                maximumFractionDigits: 2,
+              })}</td>
+              <td class="num">&#8377;${purchaseTxTotals.totalGst.toLocaleString('en-IN', {
+                minimumFractionDigits: 2,
+                maximumFractionDigits: 2,
+              })}</td>
+              <td class="num">&#8377;${purchaseTxTotals.totalAmt.toLocaleString('en-IN', {
+                minimumFractionDigits: 2,
+                maximumFractionDigits: 2,
+              })}</td>
+              <td colspan="2"></td>
+            </tr>
+          </tfoot>
+        </table>
+      </div>
+    `;
+    document.body.appendChild(container);
+
+    let cleaned = false;
+    const cleanup = () => {
+      if (cleaned) return;
+      cleaned = true;
+      window.removeEventListener('afterprint', cleanup);
+      if (container.parentNode) container.parentNode.removeChild(container);
+      if (pageStyle.parentNode) pageStyle.parentNode.removeChild(pageStyle);
+    };
+
+    window.addEventListener('afterprint', cleanup);
+    window.print();
+    window.setTimeout(cleanup, 3000);
+  };
 
   return (
     <div className="w-full px-4 sm:px-6 lg:px-8 py-6 space-y-6 print-container">
@@ -1085,41 +1376,55 @@ export const PurchaseSummaryManager: React.FC<PurchaseSummaryManagerProps> = ({
                 Every new product addition and existing product stock fill is recorded as a separate purchase transaction.
               </p>
             </div>
-            <select
-              value={purchaseEntryFilter}
-              onChange={(e) => setPurchaseEntryFilter(e.target.value as 'ALL' | PurchaseEntryType)}
-              className="px-3 py-1.5 text-xs font-bold bg-white border border-slate-300 rounded-xl text-slate-700 outline-none focus:ring-2 focus:ring-teal-500"
-            >
-              <option value="ALL">All Types ({purchaseTransactions.length})</option>
-              <option value="NEW_PRODUCT">Added (New Products)</option>
-              <option value="FILL_EXISTING">Refill (Existing Stock)</option>
-              <option value="QUICK_RESTOCK">Quick Refill</option>
-            </select>
+            <div className="flex flex-wrap items-center gap-2 shrink-0">
+              <button
+                type="button"
+                onClick={handlePrintPurchaseLedgerPdf}
+                disabled={filteredPurchaseTransactions.length === 0}
+                className="px-3 py-1.5 bg-slate-900 hover:bg-slate-800 disabled:opacity-45 disabled:cursor-not-allowed text-white rounded-xl text-xs font-bold flex items-center gap-1.5 shadow-sm transition-all cursor-pointer"
+                title="Print or Save as PDF (A4 Landscape) with full supplier details"
+              >
+                <Printer className="w-3.5 h-3.5 text-emerald-300" />
+                <span>Print / PDF ({filteredPurchaseTransactions.length})</span>
+              </button>
+
+              <select
+                value={purchaseEntryFilter}
+                onChange={(e) => setPurchaseEntryFilter(e.target.value as 'ALL' | PurchaseEntryType)}
+                className="px-3 py-1.5 text-xs font-bold bg-white border border-slate-300 rounded-xl text-slate-700 outline-none focus:ring-2 focus:ring-teal-500"
+              >
+                <option value="ALL">All Types ({purchaseTransactions.length})</option>
+                <option value="NEW_PRODUCT">Added (New Products)</option>
+                <option value="FILL_EXISTING">Refill (Existing Stock)</option>
+                <option value="QUICK_RESTOCK">Quick Refill</option>
+              </select>
+            </div>
           </div>
 
           <div className="overflow-x-auto">
-            <table className="w-full text-left border-collapse text-xs">
-              <thead className="bg-slate-100 border-b border-slate-200 text-[10px] font-black text-slate-600 uppercase">
+            <table className="w-full text-left border-collapse text-[10px] leading-tight">
+              <thead className="bg-slate-100 border-b border-slate-200 text-[8.5px] font-black text-slate-600 uppercase tracking-tight">
                 <tr>
-                  <th className="py-3 px-4">Purchase Ref &amp; Date</th>
-                  <th className="py-3 px-4">Type</th>
-                  <th className="py-3 px-4">Product</th>
-                  <th className="py-3 px-4 text-center">Stock Fill</th>
-                  <th className="py-3 px-4 text-right">Unit Rate</th>
-                  <th className="py-3 px-4 text-right">Base Amount</th>
-                  <th className="py-3 px-4 text-right">Input GST</th>
-                  <th className="py-3 px-4 text-right">Total Purchase</th>
-                  <th className="py-3 px-4 text-center">Mode of Payment</th>
-                  <th className="py-3 px-4">Entered By</th>
+                  <th className="py-2 px-1.5 whitespace-nowrap">Ref &amp; Date</th>
+                  <th className="py-2 px-1 text-center whitespace-nowrap">Type</th>
+                  <th className="py-2 px-1.5">Product</th>
+                  <th className="py-2 px-1.5">Company / Supplier</th>
+                  <th className="py-2 px-1 text-center whitespace-nowrap">Fill</th>
+                  <th className="py-2 px-1 text-right whitespace-nowrap">Rate</th>
+                  <th className="py-2 px-1 text-right whitespace-nowrap">Base Amt</th>
+                  <th className="py-2 px-1 text-right whitespace-nowrap">Input GST</th>
+                  <th className="py-2 px-1.5 text-right whitespace-nowrap">Total</th>
+                  <th className="py-2 px-1 text-center whitespace-nowrap">Payment</th>
+                  <th className="py-2 px-1.5 whitespace-nowrap">Entered By</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100">
                 {filteredPurchaseTransactions.length === 0 ? (
                   <tr>
-                    <td colSpan={10} className="py-14 text-center text-slate-400">
-                      <Receipt className="w-10 h-10 mx-auto mb-2 text-slate-300" />
-                      <p className="font-bold text-slate-600 text-sm">No purchase transactions match current filters.</p>
-                      <p className="text-xs text-slate-400 mt-1">
+                    <td colSpan={11} className="py-12 text-center text-slate-400">
+                      <Receipt className="w-9 h-9 mx-auto mb-2 text-slate-300" />
+                      <p className="font-bold text-slate-600 text-xs">No purchase transactions match current filters.</p>
+                      <p className="text-[11px] text-slate-400 mt-1">
                         Add a new product or use &quot;Fill / Add Existing Product&quot; inside Inventory to record purchases.
                       </p>
                     </td>
@@ -1132,49 +1437,77 @@ export const PurchaseSummaryManager: React.FC<PurchaseSummaryManagerProps> = ({
                         : 'bg-teal-100 text-teal-800 border-teal-200';
                     const typeLabel =
                       tx.entryType === 'NEW_PRODUCT' ? 'Added' : 'Refill';
+                    const supplierLabel = resolveSupplierName(tx);
+                    const gst = Number(tx.totalGstAmount || 0);
+                    const base =
+                      Number(tx.baseAmount || 0) > 0
+                        ? Number(tx.baseAmount || 0)
+                        : Math.max(0, Number(tx.totalAmount || 0) - gst);
+                    const totalVal = r2(base + gst);
 
                     return (
                       <tr key={tx.id} className="hover:bg-slate-50/80 transition-colors">
-                        <td className="py-2.5 px-4">
-                          <div className="font-mono-code font-bold text-slate-900">{tx.purchaseRef}</div>
-                          <div className="text-[10.5px] font-mono-code text-slate-500">{tx.purchaseDate}</div>
+                        <td className="py-1.5 px-1.5 whitespace-nowrap">
+                          <div className="font-mono-code font-bold text-[9.5px] text-slate-900">
+                            {tx.purchaseRef}
+                          </div>
+                          <div className="text-[9px] font-mono-code text-slate-500 mt-0.5">
+                            {tx.purchaseDate}
+                          </div>
                         </td>
-                        <td className="py-2.5 px-4">
-                          <span className={`inline-block px-2 py-0.5 rounded-md text-[9.5px] font-bold font-mono-code border ${badgeClass}`}>
+                        <td className="py-1.5 px-1 text-center whitespace-nowrap">
+                          <span className={`inline-block px-1.5 py-0.5 rounded text-[8.5px] font-bold font-mono-code border ${badgeClass}`}>
                             {typeLabel}
                           </span>
                         </td>
-                        <td className="py-2.5 px-4">
-                          <div className="font-bold text-slate-900">{tx.productName}</div>
-                          <div className="text-[10px] font-mono-code text-slate-500">
-                            {tx.category} · #{tx.barcode} {tx.batchNo ? `· Batch ${tx.batchNo}` : ''}
+                        <td className="py-1.5 px-1.5 max-w-[135px]">
+                          <div className="font-bold text-[10px] text-slate-900 truncate" title={tx.productName}>
+                            {tx.productName}
+                          </div>
+                          <div
+                            className="text-[8.5px] font-mono-code text-slate-500 truncate mt-0.5"
+                            title={`${tx.category} · #${tx.barcode}${tx.batchNo ? ` · Batch ${tx.batchNo}` : ''}`}
+                          >
+                            {tx.category} · #{tx.barcode}{tx.batchNo ? ` · B:${tx.batchNo}` : ''}
                           </div>
                         </td>
-                        <td className="py-2.5 px-4 text-center font-mono-code">
-                          <div className="font-black text-teal-700">
+                        <td className="py-1.5 px-1.5 max-w-[125px]">
+                          {supplierLabel ? (
+                            <div>
+                              <div className="font-bold text-[10px] text-indigo-900 truncate" title={supplierLabel}>
+                                {supplierLabel}
+                              </div>
+                              {tx.supplierInvoiceNo && (
+                                <div className="text-[8.5px] font-mono-code text-slate-500 truncate mt-0.5" title={`Bill/Inv: ${tx.supplierInvoiceNo}`}>
+                                  Inv: {tx.supplierInvoiceNo}
+                                </div>
+                              )}
+                            </div>
+                          ) : (
+                            <span className="text-[9px] text-slate-400 italic">Not specified</span>
+                          )}
+                        </td>
+                        <td className="py-1.5 px-1 text-center font-mono-code whitespace-nowrap">
+                          <div className="font-black text-[10px] text-teal-700">
                             +{tx.addedQuantity} {tx.unit}
                           </div>
-                          <div className="text-[10px] text-slate-500">
-                            {tx.previousStock} → <strong className="text-slate-900">{tx.newStock}</strong>
+                          <div className="text-[8.5px] text-slate-500 mt-0.5">
+                            {tx.previousStock}→<strong className="text-slate-900">{tx.newStock}</strong>
                           </div>
                         </td>
-                        <td className="py-2.5 px-4 text-right font-mono-code text-slate-700">
+                        <td className="py-1.5 px-1 text-right font-mono-code text-[9.5px] text-slate-700 whitespace-nowrap">
                           ₹{Number(tx.purchasePrice || 0).toFixed(2)}/{tx.unit}
                         </td>
-                        <td className="py-2.5 px-4 text-right font-mono-code text-slate-800 font-semibold">
-                          ₹{(() => {
-                            const gst = Number(tx.totalGstAmount || 0);
-                            const base = Number(tx.baseAmount || 0) > 0 ? Number(tx.baseAmount || 0) : Math.max(0, Number(tx.totalAmount || 0) - gst);
-                            return base.toFixed(2);
-                          })()}
+                        <td className="py-1.5 px-1 text-right font-mono-code text-[10px] text-slate-800 font-semibold whitespace-nowrap">
+                          ₹{base.toFixed(2)}
                         </td>
-                        <td className="py-2.5 px-4 text-right font-mono-code text-amber-800 font-semibold">
-                          ₹{Number(tx.totalGstAmount || 0).toFixed(2)}
-                          <span className="block text-[9.5px] text-slate-400">
-                            {tx.gstPercent}%
+                        <td className="py-1.5 px-1 text-right font-mono-code text-[9.5px] text-amber-800 font-semibold whitespace-nowrap">
+                          <div>₹{gst.toFixed(2)}</div>
+                          <div className="text-[8px] text-slate-500 mt-0.5 flex items-center justify-end gap-0.5">
+                            <span>{tx.gstPercent}%</span>
                             {tx.isManualGst && (
                               <span
-                                className="ml-1 inline-block px-1 py-0.2 rounded bg-amber-100 text-amber-900 border border-amber-300 font-sans font-bold text-[8.5px] uppercase"
+                                className="inline-block px-0.5 rounded bg-amber-100 text-amber-900 border border-amber-300 font-sans font-bold text-[7.5px] uppercase"
                                 title={
                                   `Manual Invoice GST Paid${
                                     tx.autoGstAmount !== undefined
@@ -1186,47 +1519,55 @@ export const PurchaseSummaryManager: React.FC<PurchaseSummaryManagerProps> = ({
                                 Manual
                               </span>
                             )}
-                          </span>
+                          </div>
                         </td>
-                        <td className="py-2.5 px-4 text-right font-mono-code font-black text-slate-900">
-                          ₹{(() => {
-                            const gst = Number(tx.totalGstAmount || 0);
-                            const base = Number(tx.baseAmount || 0) > 0 ? Number(tx.baseAmount || 0) : Math.max(0, Number(tx.totalAmount || 0) - gst);
-                            return r2(base + gst).toFixed(2);
-                          })()}
+                        <td className="py-1.5 px-1.5 text-right font-mono-code text-[10px] font-black text-slate-900 whitespace-nowrap">
+                          ₹{totalVal.toFixed(2)}
                         </td>
-                        <td className="py-2.5 px-4 text-center whitespace-nowrap">
+                        <td className="py-1.5 px-1 text-center whitespace-nowrap">
                           {(() => {
                             const payMode = resolvePaymentStatus(tx.paymentStatus);
                             if (payMode === 'CREDIT') {
                               return (
-                                <span className="inline-flex items-center px-2.5 py-1 rounded-md bg-amber-100 text-amber-900 border border-amber-300 text-[10px] font-black uppercase tracking-wide">
-                                  Sundry Creditor (Credit)
+                                <span
+                                  className="inline-flex items-center px-1.5 py-0.5 rounded bg-amber-100 text-amber-900 border border-amber-300 text-[8.5px] font-black uppercase tracking-tight"
+                                  title="Sundry Creditor (Credit)"
+                                >
+                                  Credit
                                 </span>
                               );
                             }
                             if (payMode === 'ADVANCE') {
                               return (
-                                <span className="inline-flex items-center px-2.5 py-1 rounded-md bg-teal-100 text-teal-900 border border-teal-300 text-[10px] font-black uppercase tracking-wide">
-                                  Paid from Advance
+                                <span
+                                  className="inline-flex items-center px-1.5 py-0.5 rounded bg-teal-100 text-teal-900 border border-teal-300 text-[8.5px] font-black uppercase tracking-tight"
+                                  title="Paid from Advance"
+                                >
+                                  Advance
                                 </span>
                               );
                             }
                             if (payMode === 'CASH') {
                               return (
-                                <span className="inline-flex items-center px-2.5 py-1 rounded-md bg-emerald-100 text-emerald-800 border border-emerald-200 text-[10px] font-black uppercase tracking-wide">
+                                <span
+                                  className="inline-flex items-center px-1.5 py-0.5 rounded bg-emerald-100 text-emerald-800 border border-emerald-200 text-[8.5px] font-black uppercase tracking-tight"
+                                  title="Cash"
+                                >
                                   Cash
                                 </span>
                               );
                             }
                             return (
-                              <span className="inline-flex items-center px-2.5 py-1 rounded-md bg-sky-100 text-sky-800 border border-sky-200 text-[10px] font-black uppercase tracking-wide">
-                                Bank / NEFT / UPI
+                              <span
+                                className="inline-flex items-center px-1.5 py-0.5 rounded bg-sky-100 text-sky-800 border border-sky-200 text-[8.5px] font-black uppercase tracking-tight"
+                                title="Bank / NEFT / UPI"
+                              >
+                                Bank/UPI
                               </span>
                             );
                           })()}
                         </td>
-                        <td className="py-2.5 px-4 font-semibold text-slate-700">
+                        <td className="py-1.5 px-1.5 font-semibold text-[9px] text-slate-700 max-w-[78px] truncate" title={tx.performedBy}>
                           {tx.performedBy}
                         </td>
                       </tr>
